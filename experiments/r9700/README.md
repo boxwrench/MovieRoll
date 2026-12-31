@@ -185,6 +185,19 @@ Judged from sampled frames: MovieRoll had the cleanest anime drawing, H3 and LTX
 the bee centered as asked, MovieRoll's bee left the frame, and LTX's bee looked soft and partly see-through. H3 typed all three text lines
 correctly letter by letter. MovieRoll spelled them correctly with one repeated phrase and no typing. LTX misspelled them.
 
+### Two renders at once
+
+Two 129-frame processes on the one R9700, both with `--vram-mode 16gb`, seed 41, current defaults.
+
+| Run | Sampling | Total | Peak VRAM |
+|---|---:|---:|---:|
+| One | 35.7 s | 50.3 s | 15.7 GiB |
+| Two together | 74.2 s and 74.5 s | 92.4 s for both | 31.1 GiB |
+
+Both clips were complete, without black frames or GPU errors. Two clips took 92.4 s instead of about 101 s in a row, 8% less, and the gain
+is only overlapped loading. Sampling is limited by computation, so filling the memory with a second render does not speed it up.
+The 16 GB mode saved almost no memory on a 129-frame clip.
+
 ## Still open
 
 - An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
