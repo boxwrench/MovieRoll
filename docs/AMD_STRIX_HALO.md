@@ -70,13 +70,18 @@ One run each, 864x480, December 31. "External" means attention kernels that are 
 | Dog, 129 frames | 3 | dense | 112.8 s | 126 s |
 | Dog, 129 frames | 3 | 50% exact | 100.7 s | 114 s |
 | Dog, 129 frames | 3 | 30% exact | 86.2 s | 100 s |
+| Dog, 129 frames | 3 | 30% exact, history too | 79.7 s | 93 s |
 | Robot, 721 frames, 4 prompts | 5 | dense | 1,411.6 s | 1,439 s |
 | Robot, 721 frames, 4 prompts | 3 | dense | 782.9 s | 810 s |
+| Robot, 721 frames, 4 prompts | 3 | 30% exact | 571.8 s | 599 s |
+| Robot, 721 frames, 4 prompts | 3 | 30% exact, history too | 535.5 s | 563 s |
 
 - **3 steps** is a recipe choice, not a faster kernel. Set `denoising_step_list` to `[1000, 600, 200]` and `window_size` to 3 in a copy of the
   checkpoint's `config.json`. `[1000, 700, 400]` left vertical lines in grass. 5 steps still has the cleanest fine texture.
 - **`MOVIEROLL_ATTENTION_KEEP`**, for example 0.3, is passed to the external module as `keep`: the share of keys to compute exactly for noisy
-  image queries. History stays dense. Stills of the dog and duck look equally clean, but details differ (SSIM 0.76 to 0.84).
+  image queries. `auto` uses a share per layer, which was no faster than 0.3 beyond noise. History stays dense. Stills of the dog and duck look equally clean, but details differ (SSIM 0.76 to 0.84).
+- **`MOVIEROLL_HISTORY_KEEP`**, off by default, does the same for clean chunks entering the history. It saves about 5 s on a short clip. In our one long test a second robot
+  appeared and a flower was missing, so we leave it off. One seed does not show whether this setting caused it.
 - **`MOVIEROLL_MEMORY_SLACK_GIB`**, default 3, returns unused allocator memory while the history grows. Before it, a 30-second single-prompt clip peaked at 53.5 GiB here.
   On the R9700 the same growth filled the card, and the driver reset. `0` turns it off.
 - The camera or subject often drifts to the right, at every step count.

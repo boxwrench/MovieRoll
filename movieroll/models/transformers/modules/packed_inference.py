@@ -121,13 +121,29 @@ def _rocm_sparse_topk():
     return ratio
 
 
+# Percent of the keys to compute exactly in each layer, from errors measured in two clips. Mean 27.5.
+_KEEP_PERCENT = (
+    50, 35, 25, 25, 20, 30, 15, 20, 20, 15, 20, 20, 15, 20, 20, 20, 20, 20,
+    20, 20, 20, 25, 30, 30, 30, 30, 40, 40, 40, 40, 40, 40, 40, 35, 35, 40,
+    45, 40, 35, 35, 35, 35, 30, 20, 20, 20, 30, 25, 20, 20, 20, 15, 20, 15,
+)
+
+
 @cache
-def _external_keep():
-    """Share of keys an external attention module computes exactly for noisy image queries. 0 or 1 is dense."""
-    keep = float(os.getenv("MOVIEROLL_ATTENTION_KEEP", "0"))
+def _keep(layer, history=False):
+    """Share of keys an external attention module computes exactly, 0 for dense.
+
+    MOVIEROLL_ATTENTION_KEEP covers noisy image queries, as one share or "auto" for a share per layer.
+    MOVIEROLL_HISTORY_KEEP covers clean chunks when they enter the history. Rebuilds stay dense."""
+    if os.getenv("MOVIEROLL_ROCM_ATTENTION") != "external":
+        return 0
+    name = "MOVIEROLL_HISTORY_KEEP" if history else "MOVIEROLL_ATTENTION_KEEP"
+    if os.getenv(name) == "auto":
+        return _KEEP_PERCENT[layer] / 100 if layer is not None and layer < len(_KEEP_PERCENT) else 0.5
+    keep = float(os.getenv(name, "0"))
     if not 0 <= keep <= 1:
-        raise ValueError("MOVIEROLL_ATTENTION_KEEP must be between 0 and 1")
-    return keep if keep < 1 and os.getenv("MOVIEROLL_ROCM_ATTENTION") == "external" else 0
+        raise ValueError(f"{name} must be auto or between 0 and 1")
+    return keep if keep < 1 else 0
 
 
 def _sparse_attention(query, key, value, text_valid, tau):
@@ -147,7 +163,7 @@ def _sparse_attention(query, key, value, text_valid, tau):
                                       sink_blocks=sink, q_offset=keys - tokens)
 
 
-def _attention(query, key, value, sparse_text=None, **kwargs):
+def _attention(query, key, value, sparse_text=None, keep=0, **kwargs):
     """Use INT8 attention for long image queries on ROCm. Short text queries stay dense."""
     if query.size(1) >= 512 and _backends._attention_backend == "sdpa":
         tau = _rocm_sparse_tau()
@@ -156,8 +172,7 @@ def _attention(query, key, value, sparse_text=None, **kwargs):
             return _sparse_attention(query, key, value, sparse_text, tau)
         int8_attention = _rocm_int8_attention()
         if int8_attention is not None:
-            # Clean history and its rebuilds leave sparse_text unset and stay dense.
-            options = {"keep": _external_keep()} if sparse_text and _external_keep() else {}
+            options = {"keep": keep} if keep else {}
             with torch.autocast("cuda", enabled=False):
                 return int8_attention(*(x.transpose(1, 2) for x in (query, key, value)), **options).transpose(1, 2)
     return _backends._attention(query, key, value, **kwargs)
@@ -211,6 +226,8 @@ def prepare_packed_context(model, img, vec, txt, vec_txt, mask):
     if model.adaln_basis is None:
         vec = nn.functional.silu(vec)
         vec_txt = nn.functional.silu(vec_txt) if txt is not None else None
+    for index, block in enumerate(model.double_blocks):
+        block._layer_index = index
     return vec, vec_txt, valid
 
 
@@ -257,6 +274,7 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
     rebuild_chunks holds the token count of each chunk in a history rebuild, where a chunk sees itself and earlier ones."""
     _, kernels = _packed_kernels()
     vec, vec_txt, valid = context
+    layer = getattr(block, "_layer_index", None)
     if txt is not None and torch.version.hip and txt.size(1) > max(512, valid):
         # Padded rows never reach attention. 512 rows keep the same kernels, so the output is unchanged.
         txt = txt[:, :max(512, valid)].contiguous()
@@ -273,7 +291,8 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
         if not last or any(
             not getattr(hook, "_movieroll_offload_hook", False) for hook in block._forward_hooks.values()
         ):
-            output = _causal_attention(q, k, v, rebuild_chunks) if rebuild_chunks else _attention(q, k, v)
+            output = _causal_attention(q, k, v, rebuild_chunks) if rebuild_chunks else (
+                _attention(q, k, v, keep=_keep(layer, history=True)))
             img = _finish_stream(img, output, image, block.img_attn_proj, block.img_norm2, block.img_mlp)
         return img, None, saved
 
@@ -286,11 +305,12 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
     past = k.size(1) - img.size(1) - valid
     # Text sees only the current window, and always runs dense under quantized backends.
     if past or not merge_text:
-        output = _attention(q[:, :img.size(1)], k, v, sparse_text=valid, text_valid=valid, sparge=sparge)
+        output = _attention(q[:, :img.size(1)], k, v, sparse_text=valid, keep=_keep(layer), text_valid=valid,
+                            sparge=sparge)
         txt_out = _attention(tq, k[:, past:], v[:, past:], text_query=True)
     else:
         q[:, img.size(1):].copy_(tq)
-        output = _attention(q, k, v, sparse_text=valid)
+        output = _attention(q, k, v, sparse_text=valid, keep=_keep(layer))
         txt_out = output[:, img.size(1):]
     txt_out = nn.functional.pad(txt_out, (0, 0, 0, 0, 0, txt.size(1) - valid))
     del q, k, v
