@@ -57,6 +57,17 @@ exactly, and clean history is written with dense attention. Relative error on sa
 dense INT8. Both potter clips moved less than the dense one. At 1.0 the fingers tangled near the end.
 `images/sparse-10s.jpg` shows, from top to bottom: before the new kernels, new kernels, tau 0.5, tau 1.0.
 
+**Tiny decoder (tested outside MovieRoll, not integrated).** [TAEHV](https://github.com/madebyollin/taehv) 9055eee has decoders for the
+HunyuanVideo 1.5 latent format. One 241-frame potter latent, decoded to MP4:
+
+| Decoder | Time | Peak allocated | SSIM / PSNR against full |
+|---|---:|---:|---:|
+| Full, fused FP16 | 48.3 s | 8.9 GiB | |
+| `taehv1_5_super` | 2.4 s (7.6 s on the first run) | 0.7 GiB | 0.984 / 41.8 dB |
+| `taehv1_5` | 2.2 s (4.4 s on the first run) | 0.4 GiB | 0.976 / 39.5 dB |
+
+`taehv1_5_super` had about 5% less fine detail by Laplacian variance. One scene only.
+
 ## What did not help
 
 | Idea | Outcome |
@@ -65,6 +76,7 @@ dense INT8. Both potter clips moved less than the dense one. At 1.0 the fingers 
 | Keep the KV cache on the GPU | Identical output, no speedup, 4.5 GiB more memory (tested together with the row above) |
 | Fold the temporal convolution into conv2d | About 10% on the old decoder, replaced by the fused decoder |
 | Two latent frames per decode chunk | No speedup, more memory |
+| Radiance 2.14.0 RDNA 4 attention | Slower at these sizes. 34,020 queries by 42,120 keys, synthetic data: comfy-kitchen INT8 73.3 ms, Radiance INT8 scores 97.4 ms, INT8 scores with FP8 values 79.4 ms (its input conversion was done in PyTorch and is included) |
 | comfy-kitchen `fp16_conv3d` in the decoder | About 10% faster than the fused kernel on its own. Not tried in a render |
 
 ## Long clips
