@@ -1,37 +1,39 @@
 # Strix Halo plan
 
-**Goal:** the best open video option for Strix Halo owners. Stay at 864x480. Log every test, failures included.
+**Goal:** make MovieRoll the best open option on Strix Halo for long single shots. Stay at 864x480.
 
-**Starting point:** 3 min 33 s to generate a 5-second clip, 3 min 45 s with loading.
+**Why long shots:** LTX-2.5 makes a 5-second clip with sound in about 2 minutes, with twice the pixels
+([survey](STRIX_HALO_PRIOR_ART.md)). MovieRoll will not win short clips. We found no other engine here making one continuous shot
+beyond about 15 seconds.
 
-**Target to beat:** MiniMax H3 with 8-bit weights in ComfyUI. Published, 832x480, 5.2 s, models loaded:
-[4.8 min at 8 steps](https://zenn.dev/firemio/articles/minimax-h3-evo-x2-local?locale=en). At 4 steps the same per-step time gives
-about 3 min (estimate). So MovieRoll likely beats 8-step H3 and trails 4-step H3 on short clips. H3 stops at about 15 seconds.
+**Method:** freeze a baseline, change one thing, compare the picture, keep failures. Mark every number measured, calculated or
+inferred. Exact changes must give identical video. Approximate ones need a side-by-side.
 
-## 1. Settle the comparison
-- [ ] Run 4-step 8-bit H3 on the same machine with the duck, bee and terminal prompts. Record time, memory and picture.
-- [ ] Render the 45-second robot. Expected 35 to 40 min, from the R9700's 6 min 38 s.
+**Baseline, measured:** duck, 129 frames, seed 930: 209.6 s sampling, 225 s total, 16.4 GiB. Repeat spread 0.2%.
 
-Decision: if 4-step H3 is faster and looks as good on short clips, aim this port at long clips.
+## Contributor ledger, measured
 
-## 2. Attention, about 60% of sampling
-- [ ] Try sparse thresholds between 0.5 and 1.0 and compare pictures. 1.0 was too rough on the R9700.
-- [ ] Use sparse attention for the clean-history passes and shorter windows, which are dense today.
-- [ ] Test skipping history that barely changes the picture, starting with the 6 full-history blocks.
+Sampling 214.9 s with profiling: attention about 130 s, matrix layers and everything else about 85 s. The profiler prints only the 16
+largest items, so the second part is not itemized yet.
 
-## 3. Repeated work
-- [ ] Measure how much each block changes between denoising steps, then reuse the ones that hardly change.
-- [ ] Try 4 denoising steps instead of 5. The model was distilled for 5, so quality may drop.
+## Work list
 
-## 4. Smaller kernel gains
-- [ ] Port the merged input kernels to the RDNA 3 matrix layout. Expected gain: a few percent.
-- [ ] Profile the time not covered by attention and matrix layers.
+| # | Lead | Kind | Expected | Cheapest test |
+|---|---|---|---|---|
+| 1 | Full ledger that adds up to the total | attribution | none by itself | print every timed item |
+| 2 | Matrix layers in passes of about 4,000 rows | exact | up to 18% of the widest layer | `layer_speed.py` at 4k, 8k, 32k rows |
+| 3 | Unsloth's INT8 attention kernel (Apache 2.0) | near exact | up to 20% of dense attention | time both at 32,400 x 47,024 |
+| 4 | Fused norm, scale and quantize for the RDNA 3 layout | exact | a few percent | port `rocm_fused.py` |
+| 5 | Sparse top-k 20% as in RiverFlash, against our threshold | approximate | large | one duck render, side by side |
+| 6 | Reuse blocks that barely change between steps | approximate | unknown | log the change per block |
+| 7 | 45-second robot render | baseline for the goal | 35 to 40 min | one run |
 
-## 5. Make it usable by others
-- [ ] Test long clips on memory, and state whether 64 GB is enough.
-- [ ] Test image-to-video.
-- [ ] Clean install on a second machine, or a tester's report.
+Order: 1, 2 and 3 first. They are quick and do not touch quality. Then 7, then 5 and 6.
 
-## Tried, no gain
-- Keeping the history on the GPU: 210.0 s against 209.6 s. The offload copies are not a bottleneck, even with shared memory.
-- Turning sparse attention off: 14% slower, so it stays on.
+## Results
+
+| Test | Result | Status |
+|---|---|---|
+| Trim padded text, 1,256 rows to 512 (44 real) | Pixel-identical, 209.6 to 207.0 s, 1.3%. No gain on the R9700 | valid, small |
+| History kept on the GPU | 209.6 to 210.0 s | no gain |
+| Sparse attention off | 214.9 to 246.4 s, profiled | keep sparse on |

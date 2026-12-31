@@ -57,5 +57,5 @@ Profiled runs, which add a few seconds:
 | Sparse attention, 32,400 x 47,024 tokens, per call | 354 ms | 55 ms |
 | Dense attention, same size, per call | 452 ms | 76 ms |
 
-Attention is about 60% of sampling. Dense attention already reaches about 28 trillion operations a second and the matrix layers
-about 33, so faster kernels alone will not close the gap.
+Attention is about 60% of sampling. Dense attention reaches about 28 trillion operations a second and the matrix layers 26 to 36.
+Other projects report 35 to 45 on this chip, so there is room to improve. See the [survey](STRIX_HALO_PRIOR_ART.md).
