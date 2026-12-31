@@ -25,7 +25,8 @@ from torch import nn
 from torch.nn import functional as F
 
 from movieroll.commons.constants import INT8_QUANTIZATION as QUANTIZATION
-from movieroll.commons.kernels import kernel_device, optional_kernel_errors, supports_inference_kernels
+from movieroll.commons.kernels import (ROCM_KERNEL_ARCHES, kernel_device, optional_kernel_errors,
+                                       supports_inference_kernels)
 
 from ..modulate_layers import apply_gate
 from . import TRITON_AVAILABLE
@@ -39,7 +40,7 @@ PROJECTIONS = tuple(
 def supports_rdna4_int8(device):
     if not torch.version.hip or not TRITON_AVAILABLE or device.type != "cuda":
         return False
-    return torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] == "gfx1201"
+    return torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] in ROCM_KERNEL_ARCHES
 
 
 if TRITON_AVAILABLE:
@@ -266,7 +267,7 @@ class INT8Linear(nn.Module):
         if y is None:
             if rdna4:
                 # The generic path ended in a HIP launch failure and a GPU reset on ROCm 10.2.
-                raise RuntimeError("The fused INT8 projection failed on gfx1201")
+                raise RuntimeError("The fused INT8 projection failed on this ROCm GPU")
             if not self._can_int_mm(q.device):
                 y = self._float_linear(q.float() * scale[:, None], out_dtype)
             else:
