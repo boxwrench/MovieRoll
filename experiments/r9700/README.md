@@ -150,6 +150,41 @@ Current defaults, one clip each, judged from sampled frames. The 177-frame clips
 **Image-to-video.** `distilled/i2v-int8` ran without code changes: 129 frames in 59 s, with 32.5 s of sampling. From a still of the duck it
 matched the picture, then the duck swam almost out of frame by 5 s.
 
+### Anime action, prompt and starting picture
+
+Motion is the mean frame-to-frame change from one script. It counts camera movement and flicker too. Seed 41, one clip each.
+
+| Clip | Frames | Sampling | Total | Motion |
+|---|---:|---:|---:|---:|
+| First duel prompt, mostly appearance | 177 | 51.4 s | 64 s | 4.92 |
+| Action prompt with named moves | 177 | 51.5 s | 64 s | 9.71 |
+| The same, dense attention | 177 | 62.2 s | 75 s | 10.02 |
+| Three events | 177 | 58.1 s | 74 s | 7.95 |
+| Action prompt, text only | 129 | 35.4 s | 48.6 s | 8.88 |
+| Action prompt, image-to-video from a drawn key frame | 129 | 33.3 s | 57.2 s | 11.71 |
+
+Naming the moves doubled the motion. Sparse attention was not the cause of weak action. The 177-frame runs misspelled the animator's
+name (Yoshinari for Yoshinori Kanada). The 129-frame runs and the saved prompts have it right. Peak VRAM was 15.1 GiB for
+image-to-video and 15.9 GiB for text-to-video. Image-to-video took about 9 s longer in total although sampling was shorter.
+
+### MovieRoll, Paiton H3 and Paiton LTX-2.5
+
+Same three prompts, no reference picture, seed 41, one clip each, one R9700 at 300 W. VRAM is the card's use sampled every 0.1 s.
+
+| Model | Size, frames | Generation | Including loading | Peak VRAM |
+|---|---|---:|---:|---:|
+| MovieRoll INT8, current defaults | 864x480, 129 | 36.6-37.0 s | 48-50 s | 15.9 GiB |
+| MiniMax H3 Turbo4 | 864x480, 124 | 29.3-29.6 s | 59 s | 24.9 GiB |
+| LTX-2.5 distilled | 1280x704, 121 | 18.1-18.5 s | 50-51 s | 26.1-27.7 GiB |
+| LTX-2.5 distilled | 896x512, 121 | 9.3 s | 42 s | 26.0 GiB |
+
+MovieRoll's generation time is sampling plus decoding, because no server mode was tested. The others are full requests with the
+model loaded, and they also make audio. H3's HTTP server requires a reference, but its `serve` mode accepted an empty list.
+
+Judged from sampled frames: MovieRoll had the cleanest anime drawing, H3 and LTX had more action with smeared or broken shapes. H3 kept
+the bee centered as asked, MovieRoll's bee left the frame, and LTX's bee looked soft and partly see-through. H3 typed all three text lines
+correctly letter by letter. MovieRoll spelled them correctly with one repeated phrase and no typing. LTX misspelled them.
+
 ## Still open
 
 - An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
