@@ -84,7 +84,18 @@ from about 15 seconds and had spikes by the end (`images/short-prompt-60s.jpg`).
 30 words, a push-in camera and one action for a minute. `prompts/potter-6-events.json` has six events of about 10 seconds and passes
 the guide's validator. `prompts/potter-1-detailed.json` holds only the first event for the full minute.
 
-Results are pending: both renders were still running when this was written.
+1,441 frames, seed 41, with the comfy-kitchen matrix kernels, one run each:
+
+| Prompt | Sampling | Total | Peak card VRAM | Rim | Clay at the base |
+|---|---:|---:|---:|---|---|
+| Short (older kernels) | 749.8 s | 1,063.8 s | 31.2 GiB | Ragged from 15 s, spikes by 60 s | Not compared |
+| One detailed prompt | 666.5 s | 981 s | 31.1 GiB | Smooth in sampled frames, small nick at 60 s | Ragged from about 35 s |
+| Six events | 691.3 s | 1,013 s | 31.7 GiB | Smooth in sampled frames | Jagged from about 20 s, teeth by 60 s |
+
+Both longer prompts kept most of their opening sharpness and held their colour. The single detailed prompt fixed the rim as well, so
+the detail and fixed camera seem to matter more than changing events. The events were followed: sponge, wooden tool, leather, hands
+away. In both clips the bowl widened at the base and the apron drifted from navy to teal. Neither prompt described the clay around
+the base. This is one seed and one scene, judged from frames 5 seconds apart. Memory is close to the card's limit at this length.
 
 ## Still open
 
