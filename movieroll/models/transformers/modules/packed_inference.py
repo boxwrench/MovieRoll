@@ -83,6 +83,8 @@ def _kitchen_linear(layer, x, act=None):
     if merged is not None and act in (None, "gelu_tanh") and x.dtype == torch.bfloat16 and merged.supports(
             x.size(1), layer):
         return merged.linear(layer, *merged.quantize(x, layer, gelu=act is not None))
+    if merged is not None:
+        merged.strix_linear.unpack(layer)
     with torch.autocast("cuda", enabled=False):
         return _rocm_int8_linear()(x, layer.weight, layer.weight_scale[:, None], layer.bias, torch.bfloat16,
                                    input_act=act)

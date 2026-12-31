@@ -36,9 +36,11 @@ Duck, 129 frames, seed 930, 5 steps, one run each. "Sampling" leaves out loading
 |---|---:|---:|
 | Starting point | 209.6 s | 225 s |
 | Trim padded text, 1,256 rows to 512 (44 real). Pixel-identical | 207.0 s | |
-| **This branch: also merged input kernels, sparse 0.5 only from 16,000 tokens** | **201.2 s** | **215 s** |
+| Also merged input kernels, sparse 0.5 only from 16,000 tokens | 201.2 s | 215 s |
+| **This branch: also our matrix kernel** | **197.2 s** | **211 s** |
 | With a separate attention kernel, sparse 0.5 | 193.1 s | 207 s |
 | With a separate attention kernel, full attention everywhere | 197.9 s | 211 s |
+| The same with our matrix kernel | 192.7 s | 207 s |
 
 The separate kernel started from Unsloth's INT8 attention, whose files are marked AGPL-3.0. It is not part of this repository and
 is not published. `MOVIEROLL_ROCM_ATTENTION=external` with `MOVIEROLL_ATTENTION_MODULE` loads any attention module you install.
@@ -55,14 +57,16 @@ data our 85 W machine drops to 2.35 GHz and 43 to 44 T. Machines with a higher p
 
 ### Matrix layers, 34,020 rows
 
-| Layer | comfy-kitchen | `kernels/linear.hip` |
+| Layer | comfy-kitchen | `strix_linear.hip` |
 |---|---:|---:|
 | 2,048 to 6,144 | 24.1 to 25.1 ms | 22.4 ms |
 | 2,048 to 2,048 | 8.5 to 8.6 ms | 7.8 ms |
 | 2,048 to 8,192 | 33.3 to 33.4 ms | 30.9 ms |
 | 8,192 to 2,048 | 32.2 ms | 30.9 ms |
 
-These times leave out quantizing the input. The new kernel is not connected to the model yet.
+These times leave out quantizing the input. With it, the four layers take 88.0 ms, against 93.8 ms with merged inputs only and
+107 ms with separate steps. Errors stay at 5e-4 to 1e-3. Rounding differs in the last digit, so the video is close to the earlier one
+and not identical (SSIM 0.85 to 0.90).
 
 ### Failed
 
@@ -76,7 +80,7 @@ These times leave out quantizing the input. The new kernel is not connected to t
 
 | # | Lead | Kind | Status |
 |---|---|---|---|
-| 1 | Connect `linear.hip`, and write codes and weights in its order | exact | next |
-| 2 | Full attention as the default, if its cost matches sparse 0.5 | better picture | 2% apart with the separate kernel |
+| 1 | Our matrix kernel, with codes and weights in its order | near exact | done |
+| 2 | Full attention as the default, if its cost matches sparse 0.5 | better picture | possible with the separate kernel: 192.7 s. Not with comfy-kitchen's yet |
 | 3 | One call for a whole block | exact | after 1 |
 | 4 | Image-to-video, 64 GB machines, clean install | release | not started |

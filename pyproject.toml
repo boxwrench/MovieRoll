@@ -72,4 +72,4 @@ include = ["movieroll*"]
 exclude = ["sglang_movieroll*", "vllm_omni_movieroll*", "agent*", "docs*", "example*", "assets*"]
 
 [tool.setuptools.package-data]
-movieroll = ["configs/**/*.yaml", "configs/**/*.json", "scripts/**/*.sh"]
+movieroll = ["configs/**/*.yaml", "configs/**/*.json", "scripts/**/*.sh", "models/**/*.hip"]

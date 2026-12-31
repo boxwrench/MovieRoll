@@ -13,10 +13,11 @@
 # third party's use or distribution of any of the Tencent Hunyuan works or outputs and your exercise
 # of rights and permissions under this agreement.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Merged input steps for comfy-kitchen's INT8 matrix kernels.
+"""Merged input steps for the INT8 matrix kernels.
 
-Each kernel writes INT8 codes straight into the layout that the matrix kernel reads: 128x128 tiles on RDNA 4, rows on RDNA 3.5. so the BF16 values in
-between never reach memory. The launcher used here is private to comfy-kitchen. `available` checks for it.
+Each kernel writes INT8 codes straight into the layout that the matrix kernel reads, so the BF16 values in between never reach
+memory. That is 128x128 tiles for comfy-kitchen on RDNA 4, rows for comfy-kitchen elsewhere, and packed order for our kernel on
+Strix Halo. The launcher used here is private to comfy-kitchen. `available` checks for it.
 """
 
 from functools import cache
@@ -27,10 +28,12 @@ import triton.language as tl
 
 from movieroll.commons.kernels import kernel_device
 
+from . import strix_linear
 from .fused_int8 import libdevice, round_even
 from .fused_streaming import _WIDTH, _affine_layout, _as_bf
 
 TILE = 128
+ROWS, TILES, PACKED = 0, 1, 2
 
 
 @cache
@@ -45,6 +48,12 @@ def available():
                ) and hasattr(hip._C, "int8_gemm_a_tiled128")
 
 
+def _layout(rows, layer):
+    if strix_linear.supports(rows, layer):
+        return PACKED
+    return TILES if _tiled(rows, *layer.weight.shape, layer.weight.device) else ROWS
+
+
 def _tiled(rows, outputs, inputs, device):
     from comfy_kitchen.backends import hip
     return hip._use_tiled_int8(rows, outputs, inputs, device)
@@ -56,29 +65,31 @@ def supports(rows, layer):
 
 
 @triton.jit
-def _store_codes(x, Q, S, row, col, K: tl.constexpr, TILED: tl.constexpr):
+def _store_codes(x, Q, S, row, col, K: tl.constexpr, LAYOUT: tl.constexpr):
     scale = tl.maximum(tl.max(tl.abs(x), 0) / 127., 1e-12)
     codes = tl.clamp(round_even(x / scale), -127., 127.).to(tl.int8)
     index = row * K + col
-    if TILED:
+    if LAYOUT == 1:
         index = row // 128 * 128 * K + col // 128 * (128 * 128) + row % 128 * 128 + col % 128
+    elif LAYOUT == 2:
+        index = row // 16 * 16 * K + col // 16 * 256 + col // 8 % 2 * 128 + row % 16 * 8 + col % 8
     tl.store(Q + index, codes)
     tl.store(S + row, scale)
 
 
 @triton.jit
-def _quantize(X, Q, S, K: tl.constexpr, GELU: tl.constexpr, TILED: tl.constexpr):
+def _quantize(X, Q, S, K: tl.constexpr, GELU: tl.constexpr, LAYOUT: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, K)
     x = tl.load(X + row * K + col).to(tl.float32)
     if GELU:
         z = 0.7978845608028654 * (x + 0.044715 * (x * x * x))
         x = _as_bf(0.5 * x * (1. + libdevice.tanh(z)))
-    _store_codes(x, Q, S, row, col, K, TILED)
+    _store_codes(x, Q, S, row, col, K, LAYOUT)
 
 
 @triton.jit
-def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr, TILED: tl.constexpr):
+def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr, LAYOUT: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, K)
     x = tl.load(X + row * K + col).to(tl.float32)
@@ -87,7 +98,7 @@ def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr
     index = row // TOKENS * STRIDE + col
     gain = _as_bf(1. + tl.load(SCALE + index).to(tl.float32))
     x = _as_bf(x * gain + tl.load(SHIFT + index).to(tl.float32))
-    _store_codes(x, Q, S, row, col, K, TILED)
+    _store_codes(x, Q, S, row, col, K, LAYOUT)
 
 
 def _buffers(rows, width, device):
@@ -100,7 +111,7 @@ def quantize(x, layer, gelu=False):
     rows, width = x.shape
     codes, scales = _buffers(rows, width, x.device)
     with kernel_device(x):
-        _quantize[(rows,)](x, codes, scales, width, gelu, _tiled(rows, layer.weight.size(0), width, x.device),
+        _quantize[(rows,)](x, codes, scales, width, gelu, _layout(rows, layer),
                            num_warps=8 if width > 4096 else 4)
     return codes, scales
 
@@ -114,11 +125,13 @@ def norm_affine_quantize(norm, x, shift, scale, layer):
     with kernel_device(x, shift, scale):
         _norm_affine_quantize[(x.size(1),)](x, shift, scale, codes, scales, scale.stride(1),
                                             x.size(1) // scale.size(1), _WIDTH,
-                                            _tiled(x.size(1), layer.weight.size(0), _WIDTH, x.device), num_warps=4)
+                                            _layout(x.size(1), layer), num_warps=4)
     return codes, scales
 
 
 def linear(layer, codes, scales):
+    if strix_linear.supports(scales.numel(), layer):
+        return strix_linear.linear(layer, codes, scales)
     from comfy_kitchen.backends import hip
     outputs, inputs = layer.weight.shape
     rows = scales.numel()

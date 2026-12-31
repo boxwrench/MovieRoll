@@ -41,7 +41,7 @@ Weights are the same as for the R9700. Run `scripts/run_strix_halo.sh 'prompt'`.
 |---|---:|---:|---:|---:|
 | First run, compiles kernels | 213.3 s | 13.1 s | 244 s | 16.4 GiB |
 | Warm, first version | 209.6 s | 3.7 s | 225 s | 16.4 GiB |
-| Warm, text trim and merged input kernels, the current default | 201.2 s | 2.1 s | 215 s | |
+| Warm, text trim, merged inputs and our matrix kernel, the current default | 197.2 s | 2.1 s | 211 s | 15.5 GiB |
 | Warm, history kept on the GPU (`VRAM_MODE=32gb`) | 210.0 s | 2.1 s | 224 s | 18.4 GiB |
 | R9700, same prompt and seed | 34.6 s | 1.6 s | 47 s | 15.9 GiB |
 
@@ -60,3 +60,6 @@ Profiled runs, which add a few seconds:
 
 Attention is about 60% of sampling. Dense attention reaches about 28 trillion operations a second and the matrix layers 26 to 36.
 Other projects report 35 to 45 on this chip, so there is room to improve. See the [survey](STRIX_HALO_PRIOR_ART.md).
+
+`MOVIEROLL_STRIX_LINEAR=0` switches our matrix kernel off. It reorders each weight in place at first use, so it needs the model to stay in
+GPU memory, which is the default here.

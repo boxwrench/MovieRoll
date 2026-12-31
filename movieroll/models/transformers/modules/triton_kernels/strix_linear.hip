@@ -4,7 +4,9 @@
 // wants its operands in both halves of the wave, but each half may order the inner dimension its own way, so each half loads 8 of
 // 16 elements and takes the other 8 from the other half. Both operands are stored in the order they are read:
 // [16 rows or outputs][inner group][inner half][row or output][8 inner].
+#if __has_include(<hip/hip_runtime.h>)  // The runtime compiler has it built in.
 #include <hip/hip_runtime.h>
+#endif
 typedef int v2i __attribute__((ext_vector_type(2)));
 typedef int v4i __attribute__((ext_vector_type(4)));
 typedef int v8i __attribute__((ext_vector_type(8)));
