@@ -16,6 +16,7 @@
 
 """Single-sample distilled inference with pre-RoPE history and a packed text prefix."""
 
+import os
 from functools import cache
 
 import torch
@@ -25,7 +26,33 @@ from movieroll.commons.constants import DISTILLED_54_SPEC, DISTILLED_TOKENS_PER_
 from movieroll.commons.kernels import supports_inference_kernels
 from movieroll.commons.parallel_states import get_sequence_parallel_state
 
-from .attention_backends import _attention, _quantized_attention, _uses_hnd_layout
+from . import attention_backends as _backends
+from .attention_backends import _quantized_attention, _uses_hnd_layout
+
+
+@cache
+def _rocm_int8_attention():
+    """Return comfy-kitchen's INT8 attention when MOVIEROLL_ROCM_ATTENTION=int8, or None for SDPA."""
+    name = os.getenv("MOVIEROLL_ROCM_ATTENTION", "sdpa")
+    if name not in ("int8", "sdpa"):
+        raise ValueError(f"MOVIEROLL_ROCM_ATTENTION must be int8 or sdpa, got {name!r}")
+    if name == "sdpa" or not torch.version.hip:
+        return None
+    import comfy_kitchen
+
+    if not comfy_kitchen.int8_attention_is_available():
+        raise RuntimeError("comfy-kitchen INT8 attention is unavailable; use MOVIEROLL_ROCM_ATTENTION=sdpa")
+    return comfy_kitchen.int8_attention
+
+
+def _attention(query, key, value, **kwargs):
+    """Use INT8 attention for long image queries on ROCm. Short text queries stay dense."""
+    if query.size(1) >= 512 and _backends._attention_backend == "sdpa":
+        int8_attention = _rocm_int8_attention()
+        if int8_attention is not None:
+            with torch.autocast("cuda", enabled=False):
+                return int8_attention(*(x.transpose(1, 2) for x in (query, key, value))).transpose(1, 2)
+    return _backends._attention(query, key, value, **kwargs)
 
 
 def supports_packed_inference(device):
