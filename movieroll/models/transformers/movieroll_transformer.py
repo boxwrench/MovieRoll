@@ -28,6 +28,7 @@ Training passes the history in as input tokens (cond_chunk_sizes) and denoises e
 inference keeps it in the KV cache, one chunk per call.
 """
 
+import os
 from typing import Dict, List, Optional, Tuple, Union
 
 from einops import rearrange, repeat
@@ -500,6 +501,12 @@ class MMDoubleStreamBlock(nn.Module):
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         # KV recompute goes through the block's __call__/forward so the FSDP all-gather hook fires
         if kv_recompute:
+            if packed_context is not None and not torch.is_grad_enabled():
+                img, _, saved = forward_packed_block(
+                    self, img, None, packed_context, freqs_cis_q, freqs_cis_k, None, True, last_block,
+                    rebuild_chunks=noisy_chunk_sizes,
+                )
+                return img, saved
             return self.forward_kv_recompute(
                 img,
                 vec,
@@ -1200,6 +1207,12 @@ class MovieRollDiffusionTransformer(ModelMixin, ConfigMixin):
 
         return new_img, new_vec, new_cond_img_seq_len, new_cond_padding_info_dict, kept_cond_frames
 
+    def _packed_rebuild_context(self, img, vec):
+        """Let ROCm rebuild the history with the kernels of a normal window. MOVIEROLL_FAST_REBUILD=0 disables it."""
+        if not self.use_packed_attention or not torch.version.hip or os.getenv("MOVIEROLL_FAST_REBUILD", "1") == "0":
+            return None
+        return prepare_packed_context(self, img, vec, None, None, None)
+
     @torch.no_grad()
     def _forward_kv_recompute(
         self,
@@ -1273,6 +1286,8 @@ class MovieRollDiffusionTransformer(ModelMixin, ConfigMixin):
             self.check_img_sp_compatibility(img, sp_size)
             img, img_padding_info_dict = _sp_shard(img, sp_size, sp_rank, nccl_info.sp_group)
 
+        packed = self._packed_rebuild_context(img, vec)
+
         # new frame indices (densely packed, one entry per selected chunk)
         new_frame_indices = []
         offset = 0
@@ -1297,6 +1312,7 @@ class MovieRollDiffusionTransformer(ModelMixin, ConfigMixin):
                 kv_recompute=True,
                 noisy_chunk_sizes=chunk_sizes_tokens,
                 img_padding_info_dict=img_padding_info_dict,
+                packed_context=packed,
             )
 
             self.kv_cache_manager.replace_kv_cache(
@@ -1394,6 +1410,8 @@ class MovieRollDiffusionTransformer(ModelMixin, ConfigMixin):
                 sink_recent_img, sp_size, sp_rank, nccl_info.sp_group
             )
 
+        packed = self._packed_rebuild_context(sink_recent_img, sink_recent_vec)
+
         # Two-chunk causal attention is exactly: the sink sees itself, the recent sees sink + self.
         for index in self.sink_recent_block_indices:
             block = self.double_blocks[index]
@@ -1409,6 +1427,8 @@ class MovieRollDiffusionTransformer(ModelMixin, ConfigMixin):
                 kv_recompute=True,
                 noisy_chunk_sizes=sink_recent_chunk_tokens,
                 img_padding_info_dict=img_padding_info_dict,
+                packed_context=packed,
+                last_block=index == len(self.double_blocks) - 1,
             )
             self.kv_cache_manager.replace_kv_cache(
                 name, kv_cache[0], kv_cache[1], sink_recent_frame_indices
