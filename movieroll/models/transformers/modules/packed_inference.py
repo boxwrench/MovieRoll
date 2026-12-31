@@ -47,9 +47,66 @@ def _rocm_int8_attention():
     return comfy_kitchen.int8_attention
 
 
-def _attention(query, key, value, **kwargs):
+@cache
+def _rocm_int8_linear():
+    """Return comfy-kitchen's INT8 linear when MOVIEROLL_ROCM_LINEAR=kitchen, or None for the Triton kernel."""
+    name = os.getenv("MOVIEROLL_ROCM_LINEAR", "triton")
+    if name not in ("kitchen", "triton"):
+        raise ValueError(f"MOVIEROLL_ROCM_LINEAR must be kitchen or triton, got {name!r}")
+    if name == "triton" or not torch.version.hip:
+        return None
+    import comfy_kitchen
+
+    if "int8_linear" not in comfy_kitchen.list_backends()["hip"]["capabilities"]:
+        raise RuntimeError("comfy-kitchen INT8 linear is unavailable; use MOVIEROLL_ROCM_LINEAR=triton")
+    return comfy_kitchen.int8_linear
+
+
+def _kitchen_linear(layer, x, act=None):
+    with torch.autocast("cuda", enabled=False):
+        return _rocm_int8_linear()(x, layer.weight, layer.weight_scale[:, None], layer.bias, torch.bfloat16,
+                                   input_act=act)
+
+
+def _gate_add_(update, gate, skip):
+    """skip + update * gate, reusing update. Temporary copies made this step about 18x slower inside a rollout."""
+    with torch.autocast("cuda", enabled=False):
+        update.view(1, gate.size(1), -1, update.size(-1)).mul_(gate.unsqueeze(2))
+        return update.add_(skip)
+
+
+@cache
+def _rocm_sparse_tau():
+    """Routing threshold of the optional sparse attention. 0 disables it. Higher is faster and less accurate."""
+    tau = float(os.getenv("MOVIEROLL_SPARSE_TAU", "0"))
+    if tau < 0:
+        raise ValueError("MOVIEROLL_SPARSE_TAU must be 0 or greater")
+    return tau if torch.version.hip else 0.0
+
+
+def _sparse_attention(query, key, value, text_valid, tau):
+    """Sol-Attn over 64-token blocks. Text keys are always attended exactly."""
+    import comfy_kitchen
+
+    tokens, keys = query.size(1), key.size(1)
+    if text_valid and keys > tokens:
+        # The exact blocks must be one range, so move the text in front of the history and the window.
+        key, value = (torch.cat((x[:, -text_valid:], x[:, :-text_valid]), 1) for x in (key, value))
+        sink = [0, -(-text_valid // 64)]
+    else:
+        sink = [(tokens - text_valid) // 64, -(-keys // 64)]
+    with torch.autocast("cuda", enabled=False):
+        return comfy_kitchen.sol_attn(query.contiguous(), key.contiguous(), value.contiguous(), tau=tau,
+                                      sink_blocks=sink, q_offset=keys - tokens)
+
+
+def _attention(query, key, value, sparse_text=None, **kwargs):
     """Use INT8 attention for long image queries on ROCm. Short text queries stay dense."""
     if query.size(1) >= 512 and _backends._attention_backend == "sdpa":
+        tau = _rocm_sparse_tau()
+        # Clean history is written with dense attention, which leaves sparse_text unset. Short windows gain nothing.
+        if tau and sparse_text and query.size(1) >= 8000:
+            return _sparse_attention(query, key, value, sparse_text, tau)
         int8_attention = _rocm_int8_attention()
         if int8_attention is not None:
             with torch.autocast("cuda", enabled=False):
@@ -101,6 +158,8 @@ def prepare_packed_context(model, img, vec, txt, vec_txt, mask):
 def _project_linear(layer, norm, x, shift, scale):
     int8, kernels = _packed_kernels()
     if isinstance(layer, int8.INT8Linear):
+        if x.size(1) >= 512 and _rocm_int8_linear() is not None:
+            return _kitchen_linear(layer, kernels.affine(norm, x, shift, scale))
         return layer.forward_quantized(*kernels.affine_quantize(norm, x, shift, scale), x.shape[:-1])
     return layer(kernels.affine(norm, x, shift, scale))
 
@@ -108,7 +167,10 @@ def _project_linear(layer, norm, x, shift, scale):
 def _finish_stream(x, output, params, proj, norm, mlp):
     int8, kernels = _packed_kernels()
     output = output.flatten(2).contiguous()
-    if isinstance(proj, int8.INT8Linear):
+    kitchen = x.size(1) >= 512 and _rocm_int8_linear() is not None
+    if isinstance(proj, int8.INT8Linear) and kitchen:
+        skip = _gate_add_(_kitchen_linear(proj, output), params[2], x)
+    elif isinstance(proj, int8.INT8Linear):
         skip = proj.forward_quantized(*int8.quantize_rowwise(output.flatten(0, 1)), x.shape[:-1],
                                       gated_residual=(params[2], x))
     else:
@@ -116,6 +178,8 @@ def _finish_stream(x, output, params, proj, norm, mlp):
     if (isinstance(mlp.fc1, int8.INT8Linear) and isinstance(mlp.fc2, int8.INT8Linear)
             and isinstance(mlp.act, nn.GELU) and mlp.act.approximate == "tanh"):
         hidden = _project_linear(mlp.fc1, norm, skip, params[3], params[4])
+        if kitchen:
+            return _gate_add_(_kitchen_linear(mlp.fc2, hidden, "gelu_tanh"), params[5], skip)
         return mlp.fc2.forward_quantized(*int8.gelu_quantize(hidden), skip.shape[:-1],
                                          gated_residual=(params[5], skip))
     update = mlp(kernels.affine(norm, skip, params[3], params[4]))
@@ -151,11 +215,11 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
     past = k.size(1) - img.size(1) - valid
     # Text sees only the current window, and always runs dense under quantized backends.
     if past or not merge_text:
-        output = _attention(q[:, :img.size(1)], k, v, text_valid=valid, sparge=sparge)
+        output = _attention(q[:, :img.size(1)], k, v, sparse_text=valid, text_valid=valid, sparge=sparge)
         txt_out = _attention(tq, k[:, past:], v[:, past:], text_query=True)
     else:
         q[:, img.size(1):].copy_(tq)
-        output = _attention(q, k, v)
+        output = _attention(q, k, v, sparse_text=valid)
         txt_out = output[:, img.size(1):]
     txt_out = nn.functional.pad(txt_out, (0, 0, 0, 0, 0, txt.size(1) - valid))
     del q, k, v
