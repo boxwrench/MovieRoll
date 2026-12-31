@@ -1,0 +1,106 @@
+# R9700 experiment log
+
+Work from 30 December 2026 on one Radeon AI PRO R9700 (gfx1201, 32 GB), PyTorch 2.14.0+rocm10.2.0, distilled INT8 T2V,
+864×480 at 24 fps. Every timing is one run and includes model loading unless it says otherwise. Quality notes cover two scenes:
+a rubber duck (seed 930) and a potter (seed 41).
+
+## Result
+
+| Step, 129-frame duck | Sampling | Decode + MP4 | Total | Peak card VRAM |
+|---|---:|---:|---:|---:|
+| First working ROCm 10.2 setup | 101.3 s | 113.8 s | 229.6 s | 19.3 GiB |
+| Fused FP16 decoder | 101.3 s | 29.5 s | 145.6 s | 19.2 GiB |
+| INT8 attention | 68.7 s | 29.5 s | 112.4 s | 18.4 GiB |
+| Skipped tail chunks, fast last decoder layer | 53.3 s | 25.3 s | 92.5 s | 15.5 GiB |
+
+| Step, 241-frame potter | Sampling | Decode + MP4 | Total |
+|---|---:|---:|---:|
+| All of the above | 109.8 s | 47.3 s | 172.7 s |
+| comfy-kitchen matrix kernels | 95.8 s | 47.4 s | 158.1 s |
+| Sparse attention, tau 0.5 (off by default) | 79.9 s | 47.5 s | 142.2 s |
+| Sparse attention, tau 1.0 (not recommended) | 68.4 s | 47.5 s | 130.9 s |
+
+## What helped
+
+**Native allocator.** `expandable_segments:True` gave NaN latents and black video. Turning it off before Python starts fixed it. The
+exact driver fault was not found.
+
+**Fused FP16 decoder.** Upstream's decoder kernels contain no NVIDIA assembly but were switched off with the ones that do. Decoding
+went from about 3.5 s to 0.9 s per latent frame. No 8-bit pixel differed by more than 2 levels on saved latents.
+
+**INT8 attention.** Attention was about 62% of sampling. comfy-kitchen's INT8 attention was 1.87× faster on the largest calls, with
+about 0.9% relative error. The same seed gives a slightly different video.
+
+**Skipped tail chunks (`--trim-tail`).** The rolling window is kept full past the last requested chunk, and those extra chunks are
+discarded: 10 of 50 chunk-passes at 129 frames, 10 of 25 at 49. Kept chunks attend to them, so skipping them is an approximation.
+The duck's last 16 frames had about 12% less fine detail. A side-by-side viewing showed no visible difference.
+
+**Last decoder layer.** The 128-to-3-channel convolution took 146 ms through MIOpen. Padded to 128 outputs, it runs on the fused
+kernel. No 8-bit pixel changed by more than 1 level.
+
+**comfy-kitchen matrix kernels.** Four image layers of one block, 34,020 rows:
+
+| Kernel | Time | Relative error |
+|---|---:|---:|
+| MovieRoll INT8 (Triton) | 38.0 ms | 0.9% |
+| BF16 `F.linear` | 27.8 ms | 0.3% |
+| comfy-kitchen INT8 | 20.6 ms | 0.9% |
+
+The first version made renders slower. The gate-and-add step after each layer took 0.8 ms alone but 14.6 ms in a rollout, where it
+made large temporary tensors. MovieRoll's kernel fuses that step, so the cost had been hidden. An in-place version fixed it. Time new
+kernels inside a rollout as well as alone.
+
+## What needs judging by eye
+
+**Sparse attention.** comfy-kitchen's `sol_attn` attends to selected 64-token blocks and pools the rest. Text is always attended
+exactly, and clean history is written with dense attention. Relative error on sampled calls was about 9% at tau 0.5, against 0.8% for
+dense INT8. Both potter clips moved less than the dense one. At 1.0 the fingers tangled near the end.
+`images/sparse-10s.jpg` shows, from top to bottom: before the new kernels, new kernels, tau 0.5, tau 1.0.
+
+## What did not help
+
+| Idea | Outcome |
+|---|---|
+| Trim padded text rows (1,256 rows, 44 real) | Identical output, no speedup |
+| Keep the KV cache on the GPU | Identical output, no speedup, 4.5 GiB more memory (tested together with the row above) |
+| Fold the temporal convolution into conv2d | About 10% on the old decoder, replaced by the fused decoder |
+| Two latent frames per decode chunk | No speedup, more memory |
+| comfy-kitchen `fp16_conv3d` in the decoder | About 10% faster than the fused kernel on its own. Not tried in a render |
+
+## Long clips
+
+One short prompt, before the comfy-kitchen matrix kernels:
+
+| Frames | Sampling | Decode + MP4 | Total | Peak card VRAM |
+|---|---:|---:|---:|---:|
+| 241 (10 s) | 109.8 s | 47.3 s | 172.7 s | 22.3 GiB |
+| 721 (30 s) | 364.5 s | 144.7 s | 523.6 s | 31.2 GiB |
+| 1,441 (60 s) | 749.8 s | 300.0 s | 1,063.8 s | 31.2 GiB |
+
+All frames were present and none were black. Sharpness fell by about half after 2 seconds, then held. The bowl's rim turned ragged
+from about 15 seconds and had spikes by the end (`images/short-prompt-60s.jpg`).
+
+**Prompt test.** The short prompt broke the repository's own [prompt guide](../../agent/streaming-video-prompt-rewrite/SKILL.md): about
+30 words, a push-in camera and one action for a minute. `prompts/potter-6-events.json` has six events of about 10 seconds and passes
+the guide's validator. `prompts/potter-1-detailed.json` holds only the first event for the full minute.
+
+Results are pending: both renders were still running when this was written.
+
+## Still open
+
+- An INT8 or FP8 decoder. Decoding is about a third of the total time.
+- Sparse attention on more scenes.
+- Repeated timings, other gfx1201 cards, image-to-video, and any NVIDIA regression check.
+
+## Scripts
+
+Run them from the repository root with the environment from the [setup guide](../../docs/AMD_R9700.md). Use nothing else on the card at
+the same time. Set `PYTORCH_ALLOC_CONF=expandable_segments:False` and `PYTHONPATH=.` first.
+
+| Script | Purpose |
+|---|---|
+| `parity.py` | Fused kernels against PyTorch on random weights. Needs no checkpoint |
+| `kernel_bench.py` | Matrix, convolution and attention kernels, using the INT8 checkpoint |
+| `block_pieces.py` | Each step of one denoiser block |
+| `profile_rollout.py` | A real render with per-pass times. `DEC=prof` adds per-operation times |
+| `clip_stats.py` | Sharpness, motion and colour over a clip |
