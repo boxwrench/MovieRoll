@@ -183,7 +183,8 @@ class VAEDecodePlan:
 
     def chunk_size_for(self, conv_mode):
         # The actual convolution mode is known only after the decoder's kernel probe.
-        if self.low_memory or (self.tier == 16 and conv_mode != "fp8"):
+        # Two latent frames gave no speedup on gfx1201 and used more memory.
+        if torch.version.hip or self.low_memory or (self.tier == 16 and conv_mode != "fp8"):
             return 1
         return self.fast_chunk_size
 
@@ -229,6 +230,10 @@ def torch_version_at_least(major: int, minor: int) -> bool:
 
 def configure_consumer_allocator(tier):
     """Reuse growing workspaces and avoid power-of-two rounding of large pinned KV slots."""
+    # The gfx1201 virtual-memory allocator produced invalid MovieRoll DiT
+    # latents on ROCm 10.2. Leave the native HIP allocator intact.
+    if torch.version.hip:
+        return
     if not tier or os.name == "nt" or os.getenv("PYTORCH_ALLOC_CONF") or os.getenv("PYTORCH_CUDA_ALLOC_CONF"):
         return
     configure = getattr(torch._C, "_accelerator_setAllocatorSettings", None)

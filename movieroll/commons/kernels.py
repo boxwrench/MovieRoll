@@ -37,6 +37,13 @@ def supports_inference_kernels(device):
     return is_triton_enabled()
 
 
+def supports_rdna4_vae(device):
+    """The fused VAE kernels contain no inline PTX. Validated on gfx1201 with FP16 only."""
+    device = torch.device(device)
+    return (torch.version.hip is not None and device.type == "cuda"
+            and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] == "gfx1201")
+
+
 def kernel_device(x, *inputs):
     """Raw CUDA pointers and the launch stream must belong to the same GPU."""
     if not x.is_cuda or any(t is not None and t.device != x.device for t in inputs):

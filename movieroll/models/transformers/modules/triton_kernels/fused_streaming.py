@@ -135,6 +135,9 @@ def _gate(x, gate, skip, out, GSTRIDE: tl.constexpr, TOKENS: tl.constexpr, BLOCK
 
 def add(x, gate, skip):
     result = torch.empty_like(skip, memory_format=torch.contiguous_format)
+    if torch.version.hip:
+        grouped = x.unflatten(1, (gate.size(1), -1))
+        return skip + (grouped * gate.unsqueeze(2)).flatten(1, 2)
     with kernel_device(x, gate, skip):
         _gate[(x.numel() // 1024,)](
             x.contiguous(), gate, skip.contiguous(), result, gate.stride(1), x.size(1) // gate.size(1), 1024
@@ -172,7 +175,7 @@ def _affine_layout(x, shift, scale):
 def _affine_kernel(norm, x, shift, scale):
     if (_affine_layout(x, shift, scale) and x.dtype == torch.bfloat16 and x.is_contiguous()
             and x.data_ptr() % 8 == 0 and norm.eps == 1e-6 and norm.weight is None and norm.bias is None):
-        return compile_layer_norm(x.device)
+        return None if torch.version.hip else compile_layer_norm(x.device)
 
 
 def affine_quantize(norm, x, shift, scale):

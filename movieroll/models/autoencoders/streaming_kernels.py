@@ -263,6 +263,7 @@ class DecoderKernels:
         self.device = decoder.conv_in.conv.weight.device
         self.scales = {}
         self.originals = {}
+        self._rgb = None
         if mode == "cudnn" and not low_memory:
             return
         try:
@@ -329,8 +330,26 @@ class DecoderKernels:
             if conv in self.scales:
                 y = _implicit(weight, conv.bias, halo, self.scales[conv])
             else:
-                y = torch.nn.functional.conv3d(halo, weight, conv.bias)
+                y = self._rgb_convolution(conv, halo) if self._pads_rgb(conv) else torch.nn.functional.conv3d(
+                    halo, weight, conv.bias)
         return y, ConvTCache(fresh)
+
+    def _pads_rgb(self, conv):
+        return (torch.version.hip is not None and self.mode == "fp16" and conv.out_channels == 3
+                and conv.in_channels == 128 and conv.kernel_size == (3, 3, 3) and conv.bias is not None
+                and conv.stride == conv.dilation == (1, 1, 1) and conv.groups == 1)
+
+    def _rgb_convolution(self, conv, halo):
+        """Pad the RGB output to one 128-channel tile. On gfx1201 MIOpen takes 146 ms for this layer and asks
+        for a 21 GiB workspace with two latent frames. The implicit GEMM takes about 25 ms."""
+        if self._rgb is None:
+            weight = conv.weight.new_zeros((128, *conv.weight.shape[1:]))
+            weight[:3] = conv.weight
+            bias = conv.bias.new_zeros(128)
+            bias[:3] = conv.bias
+            self._rgb = weight.contiguous(memory_format=FMT), bias
+        weight, bias = self._rgb
+        return _implicit(weight, bias, halo, None)[:, :3].contiguous()
 
     def residual(self, mod, x, state, prefix):
         """Implicit GEMM fuses both biases and the skip. cuDNN defers biases to padnorm and plus."""

@@ -84,7 +84,10 @@ class StreamingChunkDecoder:
                     enabled=autocast_enabled,
                 ):
                     pixel_chunk = self.vae.decode(latents, return_dict=False, streaming_mode=True)[0]
-                yield pixel_chunk.cpu()
+                pixels = pixel_chunk.cpu()
+                if torch.version.hip and not torch.isfinite(pixels).all():
+                    raise FloatingPointError("VAE returned non-finite pixels; aborting video export")
+                yield pixels
             self.chunks_decoded += 1
             completed = True
         finally:

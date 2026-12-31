@@ -50,7 +50,7 @@ from diffusers.models.modeling_utils import ModelMixin
 from einops import rearrange
 from torch import Tensor, nn
 
-from movieroll.commons.kernels import optional_kernel_errors, supports_inference_kernels
+from movieroll.commons.kernels import optional_kernel_errors, supports_inference_kernels, supports_rdna4_vae
 from movieroll.commons.offload import get_gpu_memory
 from movieroll.models.autoencoders.causal_vae import (
     Conv3d,
@@ -238,7 +238,11 @@ class CausalConv3d(nn.Module):
         if history is not None:
             padding[4] -= history.shape[2]
         conv_input = F.pad(combined, padding, mode=self.pad_mode)
-        y = self.conv(conv_input)
+        if torch.version.hip and conv_input.is_cuda:
+            from .rocm_conv import temporal_conv
+            y = temporal_conv(self.conv, conv_input)
+        else:
+            y = self.conv(conv_input)
         return y, ConvTCache(frames=new_history)
 
 
@@ -970,12 +974,19 @@ class AutoencoderKLConv3D(ModelMixin, ConfigMixin):
             self._restore_fp16_decoder()
             return False
         weight = self.decoder.conv_in.conv.weight
-        fp8 = weight.is_cuda and torch.cuda.get_device_capability(weight.device) >= (8, 9)
+        rdna4 = supports_rdna4_vae(weight.device)
+        if rdna4 and conv_mode == "cudnn":
+            # Keep the original ROCm decoder available for comparison and rollback.
+            self._restore_fp16_decoder()
+            return False
+        # HIP reports gfx1201 as capability (12, 0), which does not imply FP8 support.
+        fp8 = (torch.version.hip is None and weight.is_cuda
+               and torch.cuda.get_device_capability(weight.device) >= (8, 9))
         if conv_mode == "fp8" and weight.is_cuda and not fp8:
             raise ValueError("FP8 VAE decoding requires SM89 or newer")
         if conv_mode == "auto":
             conv_mode = "fp8" if fp8 else "fp16"
-        if (not supports_inference_kernels(weight.device) or weight.dtype != torch.float16
+        if (not (supports_inference_kernels(weight.device) or rdna4) or weight.dtype != torch.float16
                 or tuple(self.decoder.block_out_channels) != (1024, 1024, 512, 256, 128)
                 or (self.ffactor_temporal, self.ffactor_spatial, self.decoder.z_channels) != (4, 16, 32)
                 or not self.config.upsample_match_channel):

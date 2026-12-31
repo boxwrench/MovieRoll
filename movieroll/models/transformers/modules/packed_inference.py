@@ -28,6 +28,13 @@ from movieroll.commons.parallel_states import get_sequence_parallel_state
 from .attention_backends import _attention, _quantized_attention, _uses_hnd_layout
 
 
+def supports_packed_inference(device):
+    if torch.version.hip:
+        from .triton_kernels.fused_int8 import supports_rdna4_int8
+        return supports_rdna4_int8(device)
+    return supports_inference_kernels(device)
+
+
 @cache
 def _packed_kernels():
     # Training and CPU inference never import the optional projection kernels.
@@ -46,7 +53,7 @@ def prepare_packed_context(model, img, vec, txt, vec_txt, mask):
         return None
     if not torch.is_autocast_enabled("cuda") or torch.get_autocast_dtype("cuda") != torch.bfloat16:
         return None
-    if img.size(1) != vec.size(1) * DISTILLED_TOKENS_PER_FRAME or not supports_inference_kernels(img.device):
+    if img.size(1) != vec.size(1) * DISTILLED_TOKENS_PER_FRAME or not supports_packed_inference(img.device):
         return None
 
     valid = 0

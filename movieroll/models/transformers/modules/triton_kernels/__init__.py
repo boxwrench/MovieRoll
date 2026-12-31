@@ -25,7 +25,10 @@ Switch:
   - TRITON_AVAILABLE        : whether triton and the kernels imported successfully
 """
 
-_triton_enabled = True
+import torch
+
+# These kernels include inline PTX instructions specific to NVIDIA.
+_triton_enabled = torch.version.hip is None
 
 try:
     from movieroll.models.transformers.modules.triton_kernels.fused_rope import fused_apply_rotary_emb

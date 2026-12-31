@@ -43,6 +43,7 @@ from accelerate.utils import send_to_device, set_seed
 from diffusers.utils import check_min_version
 
 from movieroll.commons.kernels import supports_inference_kernels
+from movieroll.models.transformers.modules.packed_inference import supports_packed_inference
 from movieroll.commons.constants import (
     BYT5_CKPT,
     BYT5_COLOR,
@@ -1246,6 +1247,9 @@ def _run_staged_decode(args, device, logger, pending, sample_sizes):
     """Load only the decoder, after the rollout weights have been released."""
     if not pending:
         return
+    for latents, _ in pending:
+        if torch.version.hip and not torch.isfinite(latents.cpu()).all():
+            raise FloatingPointError("Non-finite DiT latents; aborting before video decoding")
     vae = load_decode_vae(args, device, logger, load_device=device, sample_sizes=sample_sizes, decode_only=True)
     for latents, save_path in pending:
         streaming_decode_and_save(args, vae, device, latents, save_path, logger)
@@ -1316,7 +1320,7 @@ def main(args):
         if args.kv_placement == 'hybrid':
             model.kv_cache_manager.gpu_prefix = model.full_history_block_num
         if (not use_fsdp and args.sp_size == 1 and args.sampling_mode == "distilled"
-                and supports_inference_kernels(device)):
+                and (supports_inference_kernels(device) or (args.int8 and supports_packed_inference(device)))):
             model.use_packed_attention = True
             model.kv_cache_manager.reuse_slots = True
         return model.eval()

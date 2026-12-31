@@ -32,20 +32,33 @@ PROJECTIONS = tuple(
     f"{stream}_{name}" for stream in ("img", "txt") for name in ("attn_qkv", "attn_proj", "mlp.fc1", "mlp.fc2")
 )
 
+# The other fused MovieRoll modules use NVIDIA-only inline assembly.
+# Only this module's portable kernels have been tested on RDNA 4.
+def supports_rdna4_int8(device):
+    if not torch.version.hip or not TRITON_AVAILABLE or device.type != "cuda":
+        return False
+    return torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] == "gfx1201"
+
+
 if TRITON_AVAILABLE:
     import triton
     import triton.language as tl
 
     try:
-        from triton.language.extra.cuda import libdevice
+        if torch.version.hip:
+            from triton.language.extra.hip import libdevice
+        else:
+            from triton.language.extra.cuda import libdevice
     except (ImportError, OSError):
         try:
             from triton.language import libdevice
         except (ImportError, OSError):
             libdevice = None
 
+    round_even = getattr(libdevice, "nearbyint" if torch.version.hip else "rint", None)
+
     @triton.jit
-    def _quantize(X, Q, S, K: tl.constexpr, BLOCK: tl.constexpr, GELU: tl.constexpr):
+    def _quantize(X, Q, S, K: tl.constexpr, BLOCK: tl.constexpr, GELU: tl.constexpr, HIP: tl.constexpr):
         row = tl.program_id(0).to(tl.int64)
         col = tl.arange(0, BLOCK)
         idx = row * K + col
@@ -55,7 +68,10 @@ if TRITON_AVAILABLE:
             z = 0.7978845608028654 * (x + 0.044715 * (x * x * x))
             x = (0.5 * x * (1. + libdevice.tanh(z))).to(tl.bfloat16).to(tl.float32)
         scale = tl.maximum(tl.max(tl.abs(x), 0) / 127., 1e-12)
-        q = libdevice.rint(tl.div_rn(x, scale))
+        if HIP:
+            q = round_even(x / scale)
+        else:
+            q = round_even(tl.div_rn(x, scale))
         tl.store(Q + idx, tl.clamp(q, -127., 127.).to(tl.int8), col < K)
         tl.store(S + row, scale)
 
@@ -131,13 +147,14 @@ def quantize_rowwise(x, *, gelu=False):
     m, k = x.shape
     if not k:
         return x.to(torch.int8), torch.full((m,), 1e-12, device=x.device, dtype=torch.float32)
-    if (TRITON_AVAILABLE and libdevice is not None and m and k <= 65536
-            and (not gelu or x.dtype == torch.bfloat16) and supports_inference_kernels(x.device)):
+    if (TRITON_AVAILABLE and round_even is not None and m and k <= 65536
+            and (not gelu or x.dtype == torch.bfloat16)
+            and (supports_inference_kernels(x.device) or supports_rdna4_int8(x.device))):
         q = torch.empty((m, k), dtype=torch.int8, device=x.device)
         scale = torch.empty(m, dtype=torch.float32, device=x.device)
         try:
             with kernel_device(x):
-                _quantize[(m,)](x.contiguous(), q, scale, k, triton.next_power_of_2(k), gelu,
+                _quantize[(m,)](x.contiguous(), q, scale, k, triton.next_power_of_2(k), gelu, torch.version.hip is not None,
                                 num_warps=8 if gelu and m < 16384 and k >= 8192 else 4)
             return q, scale
         except torch.OutOfMemoryError:
@@ -159,7 +176,7 @@ def dequantize_add_bias(c, a_scale, w_scale, bias, out_dtype):
     m, n = c.shape
     if a_scale.shape != (m,) or w_scale.shape != (n,) or (bias is not None and bias.shape != (n,)):
         raise ValueError("Expected one activation scale per row and one weight scale and bias per column")
-    if m and n and supports_inference_kernels(c.device):
+    if m and n and (supports_inference_kernels(c.device) or supports_rdna4_int8(c.device)):
         y = torch.empty((m, n), device=c.device, dtype=out_dtype)
         try:
             with kernel_device(c, a_scale, w_scale, bias):
@@ -215,11 +232,15 @@ class INT8Linear(nn.Module):
                       and gate.size(0) == 1 and gate.size(2) == n and gate.size(1) > 0
                       and m % gate.size(1) == 0 and gate.stride(-1) == 1
                       and skip.shape == (1, m, n) and gate.dtype == skip.dtype == torch.bfloat16)
-        config = _tile(m, k, n)
+        rdna4 = supports_rdna4_int8(q.device) and k in (2048, 8192) and n in (2048, 6144, 8192) and m >= 512
+        if rdna4:
+            config = (128, 128, 64, 4, 2, 8) if n == 6144 else (128, 128, 128, 8, 2, 8)
+        else:
+            config = _tile(m, k, n)
         key = (q.device.index, config, self.bias is not None, fused_gate)
         y = None
         if (m > 16 and n and k and n % 64 == k % 64 == 0 and out_dtype == torch.bfloat16
-                and key not in _FAILED_GEMM and supports_inference_kernels(q.device)):
+                and key not in _FAILED_GEMM and (rdna4 or supports_inference_kernels(q.device))):
             bm, bn, bk, warps, stages, group = config
             y = torch.empty((m, n), device=q.device, dtype=out_dtype)
             g, r = (gate, skip.contiguous()) if fused_gate else (None, None)
@@ -241,6 +262,9 @@ class INT8Linear(nn.Module):
                     return y.view(*out_shape, n)
 
         if y is None:
+            if rdna4:
+                # The generic path ended in a HIP launch failure and a GPU reset on ROCm 10.2.
+                raise RuntimeError("The fused INT8 projection failed on gfx1201")
             if not self._can_int_mm(q.device):
                 y = self._float_linear(q.float() * scale[:, None], out_dtype)
             else:
