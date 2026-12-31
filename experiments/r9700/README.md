@@ -17,8 +17,19 @@ a rubber duck (seed 930) and a potter (seed 41).
 |---|---:|---:|---:|
 | All of the above | 109.8 s | 47.3 s | 172.7 s |
 | comfy-kitchen matrix kernels | 95.8 s | 47.4 s | 158.1 s |
-| Sparse attention, tau 0.5 (off by default) | 79.9 s | 47.5 s | 142.2 s |
+| Sparse attention, tau 0.5 (now the default) | 79.9 s | 47.5 s | 142.2 s |
 | Sparse attention, tau 1.0 (not recommended) | 68.4 s | 47.5 s | 130.9 s |
+
+## Current defaults
+
+| Setting, 129-frame duck | Sampling | Decode + MP4 | Peak card VRAM |
+|---|---:|---:|---:|
+| Dense attention, full decoder | 45.4 s | 25.3 s | 16.4 GiB |
+| Dense attention, tiny decoder | 46.7 s | 3.3 s | 16.4 GiB |
+| Sparse 0.5, tiny decoder | 38.7 s, 38.8 s | 1.5 s, 1.3 s | 16.7-17.0 GiB |
+| Plus merged input steps | 34.5 s, 35.1 s | 1.7 s, 2.1 s | 15.9 GiB |
+
+The whole command took 47.4 s with the defaults and 85.0 s with the first row's settings.
 
 ## What helped
 
@@ -50,6 +61,15 @@ The first version made renders slower. The gate-and-add step after each layer to
 made large temporary tensors. MovieRoll's kernel fuses that step, so the cost had been hidden. An in-place version fixed it. Time new
 kernels inside a rollout as well as alone.
 
+**Where sampling time goes.** 129 frames, sparse attention, timed with synchronization after every operation (42.3 s in total):
+sparse attention 18.0 s, matrices 10.1 s, normalize and scale 2.2 s, gate and add 1.2 s, projection split and rotary 0.9 s, and
+history passes 6.5 s.
+
+**Merged input steps.** On gfx1201 the input steps ran as separate passes: layer norm, scale and shift, then INT8 conversion, and GELU
+through a 560 MB temporary. One kernel now does each group and writes the 128x128 tiles that comfy-kitchen's matrix kernel reads.
+Four image layers at 34,020 rows went from 24.0 to 18.9 ms. Error against float weights was unchanged at 0.66-1.03%. Sampling fell
+about 10%, from two alternating runs. The same seed gives a slightly different video.
+
 ## What needs judging by eye
 
 **Sparse attention.** comfy-kitchen's `sol_attn` attends to selected 64-token blocks and pools the rest. Text is always attended
@@ -57,7 +77,7 @@ exactly, and clean history is written with dense attention. Relative error on sa
 dense INT8. Both potter clips moved less than the dense one. At 1.0 the fingers tangled near the end.
 `images/sparse-10s.jpg` shows, from top to bottom: before the new kernels, new kernels, tau 0.5, tau 1.0.
 
-**Tiny decoder (tested outside MovieRoll, not integrated).** [TAEHV](https://github.com/madebyollin/taehv) 9055eee has decoders for the
+**Tiny decoder (`--tiny-decoder`, on by default in the launcher).** [TAEHV](https://github.com/madebyollin/taehv) 9055eee has decoders for the
 HunyuanVideo 1.5 latent format. One 241-frame potter latent, decoded to MP4:
 
 | Decoder | Time | Peak allocated | SSIM / PSNR against full |
@@ -76,6 +96,10 @@ HunyuanVideo 1.5 latent format. One 241-frame potter latent, decoded to MP4:
 | Keep the KV cache on the GPU | Identical output, no speedup, 4.5 GiB more memory (tested together with the row above) |
 | Fold the temporal convolution into conv2d | About 10% on the old decoder, replaced by the fused decoder |
 | Two latent frames per decode chunk | No speedup, more memory |
+| Reuse the last sampling step's K/V as history | Rejected without a render. That step sees the chunk at timestep 556 of 1000. Its K/V differed from the clean history by 44-135% over 28 chunks. The history pass is about 14% of sampling |
+| History on the GPU, tested again with the faster kernels | Identical video, 38.6 s against 38.7 s, 2.2 GiB more memory |
+| comfy-kitchen's resident tiled weights | Identical output, under 2% faster |
+| comfy-kitchen's `residual` argument | Not merged on HIP, according to its source. Not timed |
 | Radiance 2.14.0 RDNA 4 attention | Slower at these sizes. 34,020 queries by 42,120 keys, synthetic data: comfy-kitchen INT8 73.3 ms, Radiance INT8 scores 97.4 ms, INT8 scores with FP8 values 79.4 ms (its input conversion was done in PyTorch and is included) |
 | comfy-kitchen `fp16_conv3d` in the decoder | About 10% faster than the fused kernel on its own. Not tried in a render |
 
@@ -111,7 +135,7 @@ the base. This is one seed and one scene, judged from frames 5 seconds apart. Me
 
 ## Still open
 
-- An INT8 or FP8 decoder. Decoding is about a third of the total time.
+- An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
 - Sparse attention on more scenes.
 - Repeated timings, other gfx1201 cards, image-to-video, and any NVIDIA regression check.
 
@@ -126,4 +150,8 @@ the same time. Set `PYTORCH_ALLOC_CONF=expandable_segments:False` and `PYTHONPAT
 | `kernel_bench.py` | Matrix, convolution and attention kernels, using the INT8 checkpoint |
 | `block_pieces.py` | Each step of one denoiser block |
 | `profile_rollout.py` | A real render with per-pass times. `DEC=prof` adds per-operation times |
+| `profile_levers.py` | `PROF=op`, `pass` or `out`: time per operation, per kind of pass, or outside the blocks |
+| `merged_inputs_bench.py` | Merged input steps against separate ones |
+| `tiny_decoder_bench.py` | Full and tiny decoders on one saved latent |
+| `radiance_shim.hip`, `radiance_race.py` | Radiance's attention kernel against comfy-kitchen's |
 | `clip_stats.py` | Sharpness, motion and colour over a clip |

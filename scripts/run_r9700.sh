@@ -47,12 +47,19 @@ flock -n 9 || { echo "Another MovieRoll render is using this card." >&2; exit 1;
 unset PYTORCH_CUDA_ALLOC_CONF PYTORCH_HIP_ALLOC_CONF
 export PYTORCH_ALLOC_CONF=expandable_segments:False
 export MOVIEROLL_ROCM_ATTENTION=${MOVIEROLL_ROCM_ATTENTION:-int8}
-export MOVIEROLL_ROCM_LINEAR=${MOVIEROLL_ROCM_LINEAR:-kitchen}
-export MOVIEROLL_SPARSE_TAU=${MOVIEROLL_SPARSE_TAU:-0}
+export MOVIEROLL_ROCM_LINEAR=${MOVIEROLL_ROCM_LINEAR:-merged}
+export MOVIEROLL_SPARSE_TAU=${MOVIEROLL_SPARSE_TAU:-0.5}
+
+# The tiny decoder is a separate download. See docs/AMD_R9700.md. TINY=0 keeps the full decoder.
+tiny=()
+tiny_file=ckpts/tiny-decoder/taehv1_5_super.safetensors
+if [[ ${TINY:-1} == 1 ]]; then
+    if [[ -f $tiny_file ]]; then tiny=(--tiny-decoder "$tiny_file"); else echo "No $tiny_file, using the full decoder." >&2; fi
+fi
 
 output=outputs/$(date +%Y%m%d-%H%M%S)
 echo "Card: $(basename "$device")  Output: $output"
 exec "${PYTHON:-.venv-rocm/bin/python}" generate_movieroll.py \
     --model "${MODEL:-ckpts/movieroll/distilled/t2v-int8}" --sp-size 1 --attention-backend sdpa \
-    --vram-mode 24gb --vae-precision fp16 --vae-conv-mode "${VAE_CONV:-fp16}" --trim-tail "${TRIM_TAIL:-true}" \
+    --vram-mode 24gb --vae-precision fp16 --vae-conv-mode "${VAE_CONV:-fp16}" --trim-tail "${TRIM_TAIL:-true}" "${tiny[@]}" \
     --video-length "${FRAMES:-129}" --output-dir "$output" "${prompt[@]}" "$@"
