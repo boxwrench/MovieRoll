@@ -27,6 +27,7 @@ and the training rollout numerically the same rollout.
 """
 
 import dataclasses
+import os
 from contextlib import contextmanager
 from functools import partial
 from typing import Callable, List, Optional, Tuple, Union
@@ -67,6 +68,15 @@ from movieroll.commons.parallel_states import get_sequence_parallel_state, nccl_
 # The distilled ladder has one entry per window slot (len(denoising_step_list) == window_size), so every rolling
 # round is a single denoising step.
 STEPS_PER_WINDOW = 1
+
+
+def _release_unused_memory(device):
+    """Return cached blocks on ROCm once they pass MOVIEROLL_MEMORY_SLACK_GIB (default 3, 0 disables).
+
+    The history grows every round, so each round asks for new sizes and leaves the old blocks unused in the allocator."""
+    slack = float(os.getenv("MOVIEROLL_MEMORY_SLACK_GIB", "3")) if torch.version.hip else 0
+    if slack > 0 and torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device) > slack * 2 ** 30:
+        torch.cuda.empty_cache()
 
 
 class MovieRollDMDPipeline(MovieRollStreamingPipeline):
@@ -955,6 +965,9 @@ class MovieRollDMDPipeline(MovieRollStreamingPipeline):
             for round_idx in range(total_rounds):
                 is_prefill = round_idx < window_size
                 rolling_stage = RollingStageType.PREFILL if is_prefill else RollingStageType.DECODE
+
+                if mode is RollingMode.SAMPLING:
+                    _release_unused_memory(device)
 
                 # DECODE: first pop the head clean chunk as output, then push a new noisy chunk
                 if not is_prefill:
