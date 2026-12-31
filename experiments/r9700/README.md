@@ -219,6 +219,23 @@ A 45-second fox clip (1,089 frames, six events, own wording) took 387.9 s of sam
 25.6 GiB peak. Scenery and fur stayed stable, but the head was out of frame for most of it. The first robot clip took 386.3 s, 10.5 s and
 416 s at 25.4 GiB and left the frame repeatedly.
 
+### Second comparison round and the 45-second robot
+
+The bee and anime prompts were rewritten with upstream's camera sentences and rerun on all three models, seed 41. LTX ran at 896x512, its
+closest size to 864x480 (11% more pixels).
+
+| Model | Generation | Including loading | Peak VRAM |
+|---|---:|---:|---:|
+| MovieRoll | 36.6-37.0 s | 48 s | 15.9 GiB |
+| MiniMax H3 Turbo4 | 29.3-29.5 s | 58-59 s | 24.9 GiB |
+| LTX-2.5 distilled | 9.3-9.8 s | 41-42 s | 26.0-27.8 GiB |
+
+All three kept both anime fighters in frame. MovieRoll drew them cleanest but they mostly hold their stance. MovieRoll's bee still left on
+the right after about 4 s, H3's stayed centered, and LTX's was soft.
+
+The third 45-second attempt (robot, six events, upstream wording, 1,089 frames) took 388.6 s of sampling, 9.3 s of decoding and 417 s in
+total, with a 25.4 GiB peak. The robot leaves the frame twice in the first 20 s and then stays. Scene and design are stable, no black frames.
+
 ## Still open
 
 - An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
