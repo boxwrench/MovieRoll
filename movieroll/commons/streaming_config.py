@@ -80,6 +80,10 @@ class StreamingConfig:
     kv_recompute_threshold: int = 5    # number of cached chunks that triggers a recompute
     kv_recompute_recent_k: int = 3     # number of most recent chunks kept
 
+    # Distilled sampling only: do not fill the last windows with chunks past the requested length. Those chunks
+    # are discarded, but the kept chunks attend to them, so the end of the video changes slightly.
+    trim_tail: bool = False
+
     def __post_init__(self):
         self.validate()
 

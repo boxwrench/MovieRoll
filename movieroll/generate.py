@@ -209,6 +209,10 @@ def parse_args(argv=None):
     parser.add_argument('--output-type', type=str, default='video', choices=['video', 'pt', 'latent'],
                         help="video = mp4; pt = decoded tensor as .pt; latent = undecoded latents as .pt "
                              "(distilled only)")
+    parser.add_argument('--trim-tail', type=str_to_bool, nargs='?', const=True, default=False,
+                        help="Skip the chunks past the requested length that only fill the last denoising windows. "
+                             "Faster, most of all for short videos. The last chunks change slightly. "
+                             "Distilled chain only.")
     parser.add_argument('--stream-playback', type=str_to_bool, nargs='?', const=True, default=False,
                         help="Decode and write each chunk as the rollout finalizes it, so the mp4 is playable "
                              "while the video is still being generated, and remux it to a plain mp4 at the end. "
@@ -339,6 +343,8 @@ def parse_args(argv=None):
         # The base pipeline rescales its output as if it were pixels, (x / 2 + 0.5).clamp(0, 1), on the
         # latent branch too, which destroys the latents; only distilled can export them.
         raise ValueError("--output-type latent is only supported with --sampling-mode distilled")
+    if args.trim_tail and args.sampling_mode != "distilled":
+        raise ValueError("--trim-tail is implemented for the distilled chain only")
     if args.stream_playback:
         if args.vram_mode == "8gb":
             raise ValueError(PLAYBACK_VRAM_ERROR)
@@ -1133,6 +1139,7 @@ def _streaming_config(args):
         kv_recompute_enabled=args.kv_recompute_enabled,
         kv_recompute_threshold=args.kv_recompute_threshold,
         kv_recompute_recent_k=args.kv_recompute_recent_k,
+        trim_tail=args.trim_tail,
     )
     if args.sampling_mode == "base":
         # The distilled chain reads none of these: its guidance is distilled into the weights and its

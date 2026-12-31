@@ -949,6 +949,7 @@ class MovieRollDMDPipeline(MovieRollStreamingPipeline):
 
             active_event_idx = None
             dense_until = 0
+            trim_tail = mode is RollingMode.SAMPLING and self.streaming_config.trim_tail
             for round_idx in range(total_rounds):
                 is_prefill = round_idx < window_size
                 rolling_stage = RollingStageType.PREFILL if is_prefill else RollingStageType.DECODE
@@ -1043,7 +1044,13 @@ class MovieRollDMDPipeline(MovieRollStreamingPipeline):
                     if round_idx < num_chunks
                     else context.chunk_sizes[-1]
                 )
-                self.rolling_queue.add_new_noisy_chunk(_sample_noisy_chunk(chunk_temporal_size))
+                noisy_chunk = _sample_noisy_chunk(chunk_temporal_size)
+                # Chunks past the requested length only fill the window and are never returned. Skipping them
+                # changes the last chunks slightly, because a window's chunks attend to each other. The noise
+                # is still drawn so that the random stream matches the untrimmed rollout.
+                if round_idx < num_chunks or not trim_tail:
+                    self.rolling_queue.add_new_noisy_chunk(noisy_chunk)
+                del noisy_chunk
 
                 # Multi-event: pick the prompt of the event the currently cleanest chunk belongs to (same rule as
                 # the base pipeline).
@@ -1312,7 +1319,9 @@ class MovieRollDMDPipeline(MovieRollStreamingPipeline):
         for step in range(steps_per_window):
             local_step = round_idx * steps_per_window + step
             latents = self.rolling_queue.get_current_latents()
-            step_index = self.scheduler_wrapper.get_step_index(local_step)
+            # A trimmed tail leaves fewer chunks than window slots. Slots are ordered cleanest first.
+            step_index = self.scheduler_wrapper.get_step_index(local_step)[
+                :self.rolling_queue.get_num_chunks_in_window()]
             step_index_expanded = self.expand_step_index(step_index, rolling_stage)
             noisy_t = timesteps[step_index_expanded]
             is_last_step = step == steps_per_window - 1

@@ -290,6 +290,7 @@ python generate_movieroll.py \
 --vram-mode auto                   # auto | 8gb | 12gb | 16gb | 24gb | 32gb | off（单卡 distilled 显存档位）
 --attention-backend auto           # auto（FA3 -> FA2 -> SDPA），或显式指定 fa3 | fa2 | sdpa | sage | sparge
 --sparge-mode stable               # stable（分层稀疏 + 稠密 KV/切事件保护）或 uniform（配合 --sparge-topk 0.35）
+--trim-tail                        # 仅蒸馏模型：跳过只用于填充末尾窗口、随后被丢弃的 chunk；更快，末尾画面略有变化
 --vae-conv-mode auto               # auto | fp8 | cudnn | eager（融合 FP16 流式 VAE 的卷积模式）
 --vae-parallel-mode none           # 设为 sp 时，VAE 解码（PS-VAE）会分摊到每个序列并行组的各张卡上
 --sp-size 8                        # 序列并行组大小；八卡推理设为 8，单卡设为 1

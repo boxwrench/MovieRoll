@@ -293,6 +293,7 @@ Common inference options are listed below. `--model` (or `--dit-weight`) is requ
 --vram-mode auto                   # auto | 8gb | 12gb | 16gb | 24gb | 32gb | off (single-GPU distilled VRAM tier)
 --attention-backend auto           # auto (FA3 -> FA2 -> SDPA), or explicit fa3 | fa2 | sdpa | sage | sparge
 --sparge-mode stable               # stable (layered + dense KV/event-switch protection) or uniform (with --sparge-topk 0.35)
+--trim-tail                        # distilled only: skip chunks that only fill the last windows and are discarded; faster, changes the last chunks slightly
 --vae-conv-mode auto               # auto | fp8 | cudnn | eager (convolution mode for the fused FP16 streaming VAE)
 --vae-parallel-mode none           # sp: split the VAE decode (PS-VAE) across each sequence-parallel group
 --sp-size 8                        # sequence-parallel group size; 8 for eight GPUs, 1 for a single GPU
