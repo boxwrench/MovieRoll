@@ -133,11 +133,28 @@ the detail and fixed camera seem to matter more than changing events. The events
 away. In both clips the bowl widened at the base and the apron drifted from navy to teal. Neither prompt described the clay around
 the base. This is one seed and one scene, judged from frames 5 seconds apart. Memory is close to the card's limit at this length.
 
+## Prompt and subject tests
+
+Current defaults, one clip each, judged from sampled frames. The 177-frame clips use seed 41 and took 64-65 s in total.
+
+| Clip | Frames | Outcome |
+|---|---:|---|
+| Duck, short prompt | 241 | 85 s in total. The duck leaves on the right by about 4 s and returns facing left |
+| Duck, detailed fixed-camera prompt | 241 | 86 s in total. The duck still leaves and returns, although the prompt keeps it centered |
+| Bee in a crowd | 177 | Detailed bee and convincing crowd. The camera pulls back instead of tracking, and the bee is briefly missing |
+| Anime duel | 177 | Clean, steady line art and both fighters keep their design. They swing in place more than they clash |
+| Space station and nova | 177 | Sharp station with a turning ring. The star glows and flares but does not blow apart. The camera drifts in |
+| "HELIOS" on the hull | 177 | Spelled correctly. The word turns out of view with the hull and returns intact |
+| Three terminal lines | 177 | All three lines readable, including `01:0001:3450`. One phrase is repeated. The text is complete from the first frame instead of being typed |
+
+**Image-to-video.** `distilled/i2v-int8` ran without code changes: 129 frames in 59 s, with 32.5 s of sampling. From a still of the duck it
+matched the picture, then the duck swam almost out of frame by 5 s.
+
 ## Still open
 
 - An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
 - Sparse attention on more scenes.
-- Repeated timings, other gfx1201 cards, image-to-video, and any NVIDIA regression check.
+- Repeated timings, other gfx1201 cards, longer image-to-video clips, and any NVIDIA regression check.
 
 ## Scripts
 
