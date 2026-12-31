@@ -198,6 +198,27 @@ Both clips were complete, without black frames or GPU errors. Two clips took 92.
 is only overlapped loading. Sampling is limited by computation, so filling the memory with a second render does not speed it up.
 The 16 GB mode saved almost no memory on a 129-frame clip.
 
+### Subjects drift out of frame
+
+Moving subjects often leave the frame, usually on the right, even when the prompt says the camera tracks them. Checked by eye on sampled frames.
+
+| Test | Outcome |
+|---|---|
+| Upstream's own golden retriever example, seeds 41, 7 and 930, current defaults | The dog leaves on the right every time. It returns with seeds 7 and 930 |
+| The same, seed 41, dense SDPA attention, Triton kernels, untrimmed | Leaves the same way |
+| The same, seed 41, BF16 model on the older runtime | Leaves the same way (540 s) |
+| Robot on a stone, own camera wording, current defaults or dense | Zooms in and slides out |
+| The same with SDPA, Triton kernels, untrimmed | Zooms in, does not slide out |
+| Robot, upstream's exact camera sentence, all three settings | Whole robot stays in view, small move to the right in each |
+
+The speed changes and the INT8 conversion are not the cause. It was not compared with an NVIDIA card. Use the exact sentences from
+`agent/streaming-video-prompt-rewrite/SKILL.md` ("The camera remains static, keeping <subject> centered."). The validator accepts other
+wording that works worse. Prefer a subject that stays in place. The bee, first anime, fox and first robot prompts did not use them.
+
+A 45-second fox clip (1,089 frames, six events, own wording) took 387.9 s of sampling, 10.3 s of decoding and 417 s in total, with a
+25.6 GiB peak. Scenery and fur stayed stable, but the head was out of frame for most of it. The first robot clip took 386.3 s, 10.5 s and
+416 s at 25.4 GiB and left the frame repeatedly.
+
 ## Still open
 
 - An INT8 or FP8 version of the full decoder. It takes about a third of the total time when used.
