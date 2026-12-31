@@ -33,6 +33,7 @@ if 'prof' in F:
     wrap(ck, 'int8_linear', 'ck', lambda a: (a[0].size(1), *a[1].shape))
     wrap(f8.INT8Linear, 'forward_quantized', 'now', lambda a: (a[1].size(0), *a[0].weight.shape))
     wrap(ck, 'int8_attention', 'attn', lambda a: (a[0].size(2), a[1].size(2)))
+    wrap(pi, '_sparse_attention', 'sparse', lambda a: (a[0].size(1), a[1].size(1)))
     wrap(fst, 'affine', 'affine', lambda a: a[1].size(1)); wrap(fst, 'add', 'add', lambda a: a[0].size(1))
     wrap(fst, 'qkpack', 'qkpack', lambda a: a[0].size(1))
     def pr():

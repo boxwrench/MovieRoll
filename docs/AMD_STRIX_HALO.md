@@ -1,7 +1,9 @@
 # MovieRoll on Strix Halo (work in progress)
 
 Port of the [R9700 setup](AMD_R9700.md) to the built-in GPU of the Ryzen AI Max+ 395 (Radeon 8060S, gfx1151, RDNA 3.5).
-**No full video has been rendered yet.** Only the kernels have been checked.
+It renders 5-second clips correctly. It is not tuned for this chip yet. See the [plan](STRIX_HALO_PLAN.md).
+
+Tested on one 128 GB machine with Linux. Timings below had the GPU power level set to `manual` and the fabric clock at its top level.
 
 ## Install
 
@@ -31,10 +33,29 @@ Weights are the same as for the R9700. Run `scripts/run_strix_halo.sh 'prompt'`.
 | INT8 attention 8100 x 24300 | 10.33 ms | 53.75 ms | 5.2x |
 | Memory copy | 492 GB/s | 207 GB/s | 2.4x |
 
-## To do
+## First clips
 
-- Render 129 frames and compare the picture with the R9700.
-- Write the merged input kernels for the RDNA 3 matrix layout. They use the RDNA 4 layout, so `merged` currently falls back to
-  comfy-kitchen's separate steps.
-- Keep the history and weights in place. CPU and GPU share memory, so the offload copies are wasted.
-- Compare with MiniMax H3 on the same machine.
+129 frames, 864x480, seed 930, the duck prompt, sparse attention 0.5, tiny decoder. One run each:
+
+| Run | Sampling | Decode + MP4 | Total with loading | Peak GPU memory |
+|---|---:|---:|---:|---:|
+| First run, compiles kernels | 213.3 s | 13.1 s | 244 s | 16.4 GiB |
+| Warm | 209.6 s | 3.7 s | 225 s | 16.4 GiB |
+| Warm, history kept on the GPU (`VRAM_MODE=32gb`) | 210.0 s | 2.1 s | 224 s | 18.4 GiB |
+| R9700, same prompt and seed | 34.6 s | 1.6 s | 47 s | 15.9 GiB |
+
+The picture shows the same scene and motion as the R9700's, with small background differences (SSIM 0.80). No black frames.
+
+## Where the time goes
+
+Profiled runs, which add a few seconds:
+
+| | Strix Halo | R9700 |
+|---|---:|---:|
+| Sampling, sparse attention 0.5 | 214.9 s | 35.9 s |
+| Sampling, dense attention | 246.4 s | 43.2 s |
+| Sparse attention, 32,400 x 47,024 tokens, per call | 354 ms | 55 ms |
+| Dense attention, same size, per call | 452 ms | 76 ms |
+
+Attention is about 60% of sampling. Dense attention already reaches about 28 trillion operations a second and the matrix layers
+about 33, so faster kernels alone will not close the gap.
