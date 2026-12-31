@@ -13,6 +13,8 @@
 # third party's use or distribution of any of the Tencent Hunyuan works or outputs and your exercise
 # of rights and permissions under this agreement.
 # See the License for the specific language governing permissions and limitations under the License.
+#
+# Modified in December 2026 by boxwrench to add AMD ROCm support. Not an official Tencent release.
 
 """Causal RMSNorm 3D VAE with T-cache streaming encode/decode, whose decoder is the paper's PS-VAE.
 

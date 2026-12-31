@@ -252,6 +252,8 @@ Output: `./outputs/samples/default/rank0_sample_0.mp4`.
 
 ### Fast consumer GPU & 8 GB inference
 
+**AMD:** see [MovieRoll on the Radeon AI PRO R9700](./docs/AMD_R9700.md) for the community ROCm port.
+
 **Option A — Lossless BF16 fast path (16–32 GB GPUs, out of the box):** Use the downloaded BF16 distilled checkpoint directly with `--sp-size 1` and `--vram-mode auto` (the default). Fused BF16 DiT kernels, two-slot async block offload, and the untiled fused streaming VAE activate automatically; add `--attention-backend sage` for extra speedup if SageAttention is installed.
 
 **Option B — Offline INT8 + SpargeAttn (fastest on 12–32 GB GPUs, recommended on 8 GB GPUs):** Install SageAttention and [SpargeAttn](https://github.com/thu-ml/SpargeAttn) (`spas_sage_attn`), then either download the pre-quantized `distilled/t2v-int8` / `distilled/i2v-int8` folder directly from Hugging Face or ModelScope, or generate it locally once on CPU via `quantize_int8` (**inference-only**, rejected by training entry points). The same quantized folder works across `8gb`–`32gb` single-GPU presets and multi-GPU sequence parallelism.
