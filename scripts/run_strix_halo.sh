@@ -43,6 +43,7 @@ export PYTORCH_ALLOC_CONF=expandable_segments:False
 export MOVIEROLL_ROCM_ATTENTION=${MOVIEROLL_ROCM_ATTENTION:-int8}
 export MOVIEROLL_ROCM_LINEAR=${MOVIEROLL_ROCM_LINEAR:-merged}
 export MOVIEROLL_SPARSE_TAU=${MOVIEROLL_SPARSE_TAU:-0.5}
+export MOVIEROLL_SPARSE_MIN_TOKENS=${MOVIEROLL_SPARSE_MIN_TOKENS:-16000}
 
 # The tiny decoder is a separate download. See docs/AMD_R9700.md. TINY=0 keeps the full decoder.
 tiny=()

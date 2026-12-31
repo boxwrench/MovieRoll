@@ -151,7 +151,7 @@ def plan_resident_blocks(args, *, free_bytes, model_spec, sink_chunks, recent_ch
         return 0
     if args.video_length > MAX_FAST_VIDEO_LENGTH or args.full_history_block_num > 6:
         return 0
-    if (args.chunk_size, args.window_size, sink_chunks, recent_chunks) != (4, 5, 1, 1):
+    if (args.chunk_size, sink_chunks, recent_chunks) != (4, 1, 1) or not 4 <= args.window_size <= 5:
         return 0
     if not args.kv_recompute_enabled or args.kv_recompute_threshold > 18 or args.kv_recompute_recent_k > 3:
         return 0

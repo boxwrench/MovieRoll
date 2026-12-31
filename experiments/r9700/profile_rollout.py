@@ -33,10 +33,18 @@ if 'prof' in F:
     wrap(ck, 'int8_linear', 'ck', lambda a: (a[0].size(1), *a[1].shape))
     wrap(f8.INT8Linear, 'forward_quantized', 'now', lambda a: (a[1].size(0), *a[0].weight.shape))
     wrap(ck, 'int8_attention', 'attn', lambda a: (a[0].size(2), a[1].size(2)))
+    if os.environ.get('MOVIEROLL_ROCM_ATTENTION') == 'unsloth': wrap(pi, '_unsloth_attention', 'attn', lambda a: (a[0].size(2), a[1].size(2)))
+    wrap(pi._backends, '_attention', 'text attn', lambda a: a[0].size(1)); wrap(pi, '_gate_add_', 'gate add', lambda a: a[0].size(1))
+    wrap(f8, 'gelu_quantize', 'gelu quant', lambda a: a[0].size(1)); wrap(f8, 'quantize_rowwise', 'quant', lambda a: a[0].size(0))
+    wrap(fst, 'affine_quantize', 'affine quant', lambda a: a[1].size(1))
     wrap(pi, '_sparse_attention', 'sparse', lambda a: (a[0].size(1), a[1].size(1)))
     wrap(fst, 'affine', 'affine', lambda a: a[1].size(1)); wrap(fst, 'add', 'add', lambda a: a[0].size(1))
     wrap(fst, 'qkpack', 'qkpack', lambda a: a[0].size(1))
     def pr():
+        total = collections.defaultdict(float)
+        for (tag, _), (_, t) in prof.items(): total[tag] += t
+        for tag, t in sorted(total.items(), key=lambda x: -x[1]): print('DEC ledger', tag, '%.2f s' % t)
+        print('DEC ledger all passes %.2f s, itemized %.2f s' % (sum(t for *_, t in log), sum(total.values())))
         for (tag, r), (n, t) in sorted(prof.items(), key=lambda x: -x[1][1])[:16]: print('DEC prof', tag, r, 'calls', n, 'avg ms %.2f total s %.2f' % (t / n * 1e3, t))
     atexit.register(pr)
 T = next(c for c in vars(mt).values() if isinstance(c, type) and c.__module__ == mt.__name__ and 'kv_recompute' not in c.__name__.lower() and hasattr(c, '_block_vec'))

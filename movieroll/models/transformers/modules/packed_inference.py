@@ -34,12 +34,16 @@ from .attention_backends import _quantized_attention, _uses_hnd_layout
 
 @cache
 def _rocm_int8_attention():
-    """Return comfy-kitchen's INT8 attention when MOVIEROLL_ROCM_ATTENTION=int8, or None for SDPA."""
+    """Return comfy-kitchen's INT8 attention for int8, MOVIEROLL_ATTENTION_MODULE's for external, or None for SDPA."""
     name = os.getenv("MOVIEROLL_ROCM_ATTENTION", "sdpa")
-    if name not in ("int8", "sdpa"):
-        raise ValueError(f"MOVIEROLL_ROCM_ATTENTION must be int8 or sdpa, got {name!r}")
+    if name not in ("int8", "sdpa", "external"):
+        raise ValueError(f"MOVIEROLL_ROCM_ATTENTION must be int8, sdpa or external, got {name!r}")
     if name == "sdpa" or not torch.version.hip:
         return None
+    if name == "external":
+        # A separately installed module with attention(query, key, value) on (batch, heads, tokens, width) tensors.
+        import importlib
+        return importlib.import_module(os.environ["MOVIEROLL_ATTENTION_MODULE"]).attention
     import comfy_kitchen
 
     if not comfy_kitchen.int8_attention_is_available():
@@ -76,9 +80,9 @@ def _merged_inputs():
 
 def _kitchen_linear(layer, x, act=None):
     merged = _merged_inputs()
-    if merged is not None and act in (None, "gelu_tanh") and x.dtype == torch.bfloat16 and merged.uses_tiles(
+    if merged is not None and act in (None, "gelu_tanh") and x.dtype == torch.bfloat16 and merged.supports(
             x.size(1), layer):
-        return merged.linear(layer, *merged.quantize(x, gelu=act is not None))
+        return merged.linear(layer, *merged.quantize(x, layer, gelu=act is not None))
     with torch.autocast("cuda", enabled=False):
         return _rocm_int8_linear()(x, layer.weight, layer.weight_scale[:, None], layer.bias, torch.bfloat16,
                                    input_act=act)
@@ -100,6 +104,21 @@ def _rocm_sparse_tau():
     return tau if torch.version.hip else 0.0
 
 
+@cache
+def _rocm_sparse_min_tokens():
+    """Image queries shorter than this stay dense. The routing costs more than it saves on them."""
+    return int(os.getenv("MOVIEROLL_SPARSE_MIN_TOKENS", "8000"))
+
+
+@cache
+def _rocm_sparse_topk():
+    """Share of key blocks each query block keeps, instead of the threshold. 0 uses MOVIEROLL_SPARSE_TAU."""
+    ratio = float(os.getenv("MOVIEROLL_SPARSE_TOPK", "0"))
+    if not 0 <= ratio <= 1:
+        raise ValueError("MOVIEROLL_SPARSE_TOPK must be between 0 and 1")
+    return ratio
+
+
 def _sparse_attention(query, key, value, text_valid, tau):
     """Sol-Attn over 64-token blocks. Text keys are always attended exactly."""
     import comfy_kitchen
@@ -113,6 +132,7 @@ def _sparse_attention(query, key, value, text_valid, tau):
         sink = [(tokens - text_valid) // 64, -(-keys // 64)]
     with torch.autocast("cuda", enabled=False):
         return comfy_kitchen.sol_attn(query.contiguous(), key.contiguous(), value.contiguous(), tau=tau,
+                                      topk_ratio=_rocm_sparse_topk(),
                                       sink_blocks=sink, q_offset=keys - tokens)
 
 
@@ -121,7 +141,7 @@ def _attention(query, key, value, sparse_text=None, **kwargs):
     if query.size(1) >= 512 and _backends._attention_backend == "sdpa":
         tau = _rocm_sparse_tau()
         # Clean history is written with dense attention, which leaves sparse_text unset. Short windows gain nothing.
-        if tau and sparse_text and query.size(1) >= 8000:
+        if tau and sparse_text and query.size(1) >= _rocm_sparse_min_tokens():
             return _sparse_attention(query, key, value, sparse_text, tau)
         int8_attention = _rocm_int8_attention()
         if int8_attention is not None:
@@ -176,8 +196,8 @@ def _project_linear(layer, norm, x, shift, scale):
     if isinstance(layer, int8.INT8Linear):
         if x.size(1) >= 512 and _rocm_int8_linear() is not None:
             merged = _merged_inputs()
-            if merged is not None and merged.uses_tiles(x.size(1), layer):
-                codes = merged.norm_affine_quantize(norm, x, shift, scale)
+            if merged is not None and merged.supports(x.size(1), layer):
+                codes = merged.norm_affine_quantize(norm, x, shift, scale, layer)
                 if codes is not None:
                     return merged.linear(layer, *codes)
             return _kitchen_linear(layer, kernels.affine(norm, x, shift, scale))
@@ -211,6 +231,9 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
     """Single-sample path. Keep pre-RoPE history and pack only valid text into attention."""
     _, kernels = _packed_kernels()
     vec, vec_txt, valid = context
+    if txt is not None and torch.version.hip and txt.size(1) > max(512, valid):
+        # Padded rows never reach attention. 512 rows keep the same kernels, so the output is unchanged.
+        txt = txt[:, :max(512, valid)].contiguous()
     image = block.img_mod.linear(vec).chunk(6, dim=-1)
     pixels = _project_linear(block.img_attn_qkv, block.img_norm1, img, *image[:2])
     merge_text = not _quantized_attention()

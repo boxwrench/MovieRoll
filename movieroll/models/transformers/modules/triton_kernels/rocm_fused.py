@@ -13,9 +13,9 @@
 # third party's use or distribution of any of the Tencent Hunyuan works or outputs and your exercise
 # of rights and permissions under this agreement.
 # See the License for the specific language governing permissions and limitations under the License.
-"""Merged input steps for comfy-kitchen's INT8 matrix kernel on RDNA 4.
+"""Merged input steps for comfy-kitchen's INT8 matrix kernels.
 
-Each kernel writes INT8 codes straight into the 128x128 tiles that the matrix kernel reads, so the BF16 values in
+Each kernel writes INT8 codes straight into the layout that the matrix kernel reads: 128x128 tiles on RDNA 4, rows on RDNA 3.5. so the BF16 values in
 between never reach memory. The launcher used here is private to comfy-kitchen. `available` checks for it.
 """
 
@@ -45,34 +45,40 @@ def available():
                ) and hasattr(hip._C, "int8_gemm_a_tiled128")
 
 
-def uses_tiles(rows, layer):
+def _tiled(rows, outputs, inputs, device):
     from comfy_kitchen.backends import hip
+    return hip._use_tiled_int8(rows, outputs, inputs, device)
+
+
+def supports(rows, layer):
     outputs, inputs = layer.weight.shape
-    return inputs % TILE == 0 and hip._use_tiled_int8(rows, outputs, inputs, layer.weight.device)
+    return inputs % TILE == 0 and rows > 8 and outputs > 64
 
 
 @triton.jit
-def _store_codes(x, Q, S, row, col, K: tl.constexpr):
+def _store_codes(x, Q, S, row, col, K: tl.constexpr, TILED: tl.constexpr):
     scale = tl.maximum(tl.max(tl.abs(x), 0) / 127., 1e-12)
     codes = tl.clamp(round_even(x / scale), -127., 127.).to(tl.int8)
-    index = row // 128 * 128 * K + col // 128 * (128 * 128) + row % 128 * 128 + col % 128
+    index = row * K + col
+    if TILED:
+        index = row // 128 * 128 * K + col // 128 * (128 * 128) + row % 128 * 128 + col % 128
     tl.store(Q + index, codes)
     tl.store(S + row, scale)
 
 
 @triton.jit
-def _quantize_tiled(X, Q, S, K: tl.constexpr, GELU: tl.constexpr):
+def _quantize(X, Q, S, K: tl.constexpr, GELU: tl.constexpr, TILED: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, K)
     x = tl.load(X + row * K + col).to(tl.float32)
     if GELU:
         z = 0.7978845608028654 * (x + 0.044715 * (x * x * x))
         x = _as_bf(0.5 * x * (1. + libdevice.tanh(z)))
-    _store_codes(x, Q, S, row, col, K)
+    _store_codes(x, Q, S, row, col, K, TILED)
 
 
 @triton.jit
-def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr):
+def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr, TILED: tl.constexpr):
     row = tl.program_id(0).to(tl.int64)
     col = tl.arange(0, K)
     x = tl.load(X + row * K + col).to(tl.float32)
@@ -81,7 +87,7 @@ def _norm_affine_quantize(X, SHIFT, SCALE, Q, S, STRIDE, TOKENS, K: tl.constexpr
     index = row // TOKENS * STRIDE + col
     gain = _as_bf(1. + tl.load(SCALE + index).to(tl.float32))
     x = _as_bf(x * gain + tl.load(SHIFT + index).to(tl.float32))
-    _store_codes(x, Q, S, row, col, K)
+    _store_codes(x, Q, S, row, col, K, TILED)
 
 
 def _buffers(rows, width, device):
@@ -89,16 +95,17 @@ def _buffers(rows, width, device):
     return codes, torch.empty(rows, dtype=torch.float32, device=device)
 
 
-def quantize(x, gelu=False):
+def quantize(x, layer, gelu=False):
     x = x.flatten(0, -2).contiguous()
     rows, width = x.shape
     codes, scales = _buffers(rows, width, x.device)
     with kernel_device(x):
-        _quantize_tiled[(rows,)](x, codes, scales, width, gelu, num_warps=8 if width > 4096 else 4)
+        _quantize[(rows,)](x, codes, scales, width, gelu, _tiled(rows, layer.weight.size(0), width, x.device),
+                           num_warps=8 if width > 4096 else 4)
     return codes, scales
 
 
-def norm_affine_quantize(norm, x, shift, scale):
+def norm_affine_quantize(norm, x, shift, scale, layer):
     """Return None when the layout is not the one this kernel was written for."""
     if not (_affine_layout(x, shift, scale) and x.dtype == torch.bfloat16 and x.is_contiguous()
             and norm.eps == 1e-6 and norm.weight is None and norm.bias is None):
@@ -106,7 +113,8 @@ def norm_affine_quantize(norm, x, shift, scale):
     codes, scales = _buffers(x.size(1), _WIDTH, x.device)
     with kernel_device(x, shift, scale):
         _norm_affine_quantize[(x.size(1),)](x, shift, scale, codes, scales, scale.stride(1),
-                                            x.size(1) // scale.size(1), _WIDTH, num_warps=4)
+                                            x.size(1) // scale.size(1), _WIDTH,
+                                            _tiled(x.size(1), layer.weight.size(0), _WIDTH, x.device), num_warps=4)
     return codes, scales
 
 
@@ -117,9 +125,13 @@ def linear(layer, codes, scales):
     weight = hip._aligned(layer.weight)
     bias = None if layer.bias is None else hip._bias_operand(layer.bias, outputs, weight.device)
     out = torch.empty((1, rows, outputs), dtype=torch.bfloat16, device=weight.device)
-    hip._C.int8_gemm_a_tiled128(
+    operands = (
         hip._dl(codes), hip._dl(weight), hip._dl(out.view(rows, outputs)), hip._dl(scales),
         hip._dl(layer.weight_scale.float().contiguous()), 1, None if bias is None else hip._dl(bias), rows, outputs,
-        inputs, hip.DTYPE_TO_CODE[torch.bfloat16], hip._stream(codes), 0,
+        inputs, hip.DTYPE_TO_CODE[torch.bfloat16], hip._stream(codes),
     )
+    if _tiled(rows, outputs, inputs, weight.device):
+        hip._C.int8_gemm_a_tiled128(*operands, 0)
+    else:
+        hip._C.int8_gemm(*operands)
     return out

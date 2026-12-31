@@ -11,29 +11,72 @@ inferred. Exact changes must give identical video. Approximate ones need a side-
 
 **Baseline, measured:** duck, 129 frames, seed 930: 209.6 s sampling, 225 s total, 16.4 GiB. Repeat spread 0.2%.
 
+H3 is compared through published numbers only. We do not run it here.
+
 ## Contributor ledger, measured
 
-Sampling 214.9 s with profiling: attention about 130 s, matrix layers and everything else about 85 s. The profiler prints only the 16
-largest items, so the second part is not itemized yet.
+Sampling 208.8 s with profiling, sparse 0.5 and the separate attention kernel, before the merged input kernels. 203.9 s, or 98%, is itemized:
 
-## Work list
-
-| # | Lead | Kind | Expected | Cheapest test |
-|---|---|---|---|---|
-| 1 | Full ledger that adds up to the total | attribution | none by itself | print every timed item |
-| 2 | Matrix layers in passes of about 4,000 rows | exact | up to 18% of the widest layer | `layer_speed.py` at 4k, 8k, 32k rows |
-| 3 | Unsloth's INT8 attention kernel (Apache 2.0) | near exact | up to 20% of dense attention | time both at 32,400 x 47,024 |
-| 4 | Fused norm, scale and quantize for the RDNA 3 layout | exact | a few percent | port `rocm_fused.py` |
-| 5 | Sparse top-k 20% as in RiverFlash, against our threshold | approximate | large | one duck render, side by side |
-| 6 | Reuse blocks that barely change between steps | approximate | unknown | log the change per block |
-| 7 | 45-second robot render | baseline for the goal | 35 to 40 min | one run |
-
-Order: 1, 2 and 3 first. They are quick and do not touch quality. Then 7, then 5 and 6.
+| Part | Time | Share |
+|---|---:|---:|
+| Sparse attention, windows of 16,000 tokens and up | 110.4 s | 53% |
+| Matrix layers | 57.4 s | 27% |
+| Dense attention | 21.4 s | 10% |
+| Normalize, scale and shift | 7.1 s | 3% |
+| Gate and add | 3.5 s | 2% |
+| Query and key packing | 3.1 s | 1% |
+| Text attention | 1.0 s | 0.5% |
+| Not itemized | 4.9 s | 2% |
 
 ## Results
 
-| Test | Result | Status |
-|---|---|---|
-| Trim padded text, 1,256 rows to 512 (44 real) | Pixel-identical, 209.6 to 207.0 s, 1.3%. No gain on the R9700 | valid, small |
-| History kept on the GPU | 209.6 to 210.0 s | no gain |
-| Sparse attention off | 214.9 to 246.4 s, profiled | keep sparse on |
+Duck, 129 frames, seed 930, 5 steps, one run each. "Sampling" leaves out loading, prompt encoding and decoding.
+
+| Stack | Sampling | Total |
+|---|---:|---:|
+| Starting point | 209.6 s | 225 s |
+| Trim padded text, 1,256 rows to 512 (44 real). Pixel-identical | 207.0 s | |
+| **This branch: also merged input kernels, sparse 0.5 only from 16,000 tokens** | **201.2 s** | **215 s** |
+| With a separate attention kernel, sparse 0.5 | 193.1 s | 207 s |
+| With a separate attention kernel, full attention everywhere | 197.9 s | 211 s |
+
+The separate kernel started from Unsloth's INT8 attention, whose files are marked AGPL-3.0. It is not part of this repository and
+is not published. `MOVIEROLL_ROCM_ATTENTION=external` with `MOVIEROLL_ATTENTION_MODULE` loads any attention module you install.
+
+45-second shot, 1,089 frames, sparse 0.5, before the merged kernels: 2,833 s sampling, 2,869 s total, 25.1 GiB.
+
+Recipe options change the picture and are not stack results: 4 steps with sparse 0.5 takes 154.8 s, top 30% took 192.9 s and top 20%
+took 167.6 s with older kernels.
+
+### Speed limit
+
+`experiments/strix-halo/kernels/peak.hip` runs only the matrix instructions. With zeros it reaches 56 T ops/s at 2.9 GHz. With random
+data our 85 W machine drops to 2.35 GHz and 43 to 44 T. Machines with a higher power limit should be faster. We have not tested one.
+
+### Matrix layers, 34,020 rows
+
+| Layer | comfy-kitchen | `kernels/linear.hip` |
+|---|---:|---:|
+| 2,048 to 6,144 | 24.1 to 25.1 ms | 22.4 ms |
+| 2,048 to 2,048 | 8.5 to 8.6 ms | 7.8 ms |
+| 2,048 to 8,192 | 33.3 to 33.4 ms | 30.9 ms |
+| 8,192 to 2,048 | 32.2 ms | 30.9 ms |
+
+These times leave out quantizing the input. The new kernel is not connected to the model yet.
+
+### Failed
+
+| Idea | Result |
+|---|---|
+| Matrix layers in passes of 1,024 to 16,384 rows | 1 to 20% slower |
+| Reuse a block's output from the previous step | outputs change by 19 to 92%, median per block |
+| Keep the history on the GPU | 210.0 s, no gain |
+
+## Work list
+
+| # | Lead | Kind | Status |
+|---|---|---|---|
+| 1 | Connect `linear.hip`, and write codes and weights in its order | exact | next |
+| 2 | Full attention as the default, if its cost matches sparse 0.5 | better picture | 2% apart with the separate kernel |
+| 3 | One call for a whole block | exact | after 1 |
+| 4 | Image-to-video, 64 GB machines, clean install | release | not started |

@@ -40,7 +40,8 @@ Weights are the same as for the R9700. Run `scripts/run_strix_halo.sh 'prompt'`.
 | Run | Sampling | Decode + MP4 | Total with loading | Peak GPU memory |
 |---|---:|---:|---:|---:|
 | First run, compiles kernels | 213.3 s | 13.1 s | 244 s | 16.4 GiB |
-| Warm | 209.6 s | 3.7 s | 225 s | 16.4 GiB |
+| Warm, first version | 209.6 s | 3.7 s | 225 s | 16.4 GiB |
+| Warm, text trim and merged input kernels, the current default | 201.2 s | 2.1 s | 215 s | |
 | Warm, history kept on the GPU (`VRAM_MODE=32gb`) | 210.0 s | 2.1 s | 224 s | 18.4 GiB |
 | R9700, same prompt and seed | 34.6 s | 1.6 s | 47 s | 15.9 GiB |
 

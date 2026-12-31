@@ -1,6 +1,6 @@
 # Video generation on Strix Halo: what others have done
 
-Surveyed 2026-12-31. All timings are the authors' own, on 128 GB Ryzen AI Max+ 395 machines. We have not reproduced any of them.
+Surveyed 2026-12-31. All timings are the authors' own, on 128 GB Ryzen AI Max+ 395 machines. We have not reproduced the clip times.
 Sizes, steps and what counts as total differ, so compare with care.
 
 ## Timings
@@ -27,7 +27,7 @@ Sizes, steps and what counts as total differ, so compare with care.
 | [RiverFlash](https://github.com/BlackRiver-AI/RiverFlash) | C++ and HIP, H3 only, from Sfumato's Tela | Business Source 1.1, so ideas only |
 | [Engine lab](https://github.com/hyukudan/strix-halo-engine-lab) | C++ and HIP, one machine or two over USB4 | check before reuse |
 | [h3-hrx](https://github.com/zacharydenton/h3-hrx) | Rust with Loom kernels, H3 | Apache 2.0 |
-| [Unsloth Studio](https://github.com/unslothai/unsloth) | PyTorch with Triton kernels tuned for gfx1151. Closest to our stack | Apache 2.0 |
+| [Unsloth Studio](https://github.com/unslothai/unsloth) | PyTorch with Triton kernels tuned for gfx1151. Closest to our stack | Repository Apache 2.0, but the INT8 attention files are marked AGPL-3.0, so we do not include them |
 
 We found no custom Strix Halo engine for Wan or LTX. Both run through PyTorch or stable-diffusion.cpp. Nobody appears to have
 ported MovieRoll.
@@ -44,13 +44,14 @@ Calculated from published or measured times, counting two operations per multipl
 | Ours, INT8 matrix layers inside a render | 26 to 36 |
 | Engine lab INT8 matrix layers | 37 to 45 |
 
-**This corrects our first reading that the kernels were near the chip's limit.** There is roughly 20 to 35% of headroom.
+**This corrects our first reading that the kernels were near the chip's limit.** Unsloth's attention
+kernel measured 13 to 28% faster than comfy-kitchen's on our machine. Its files are marked AGPL-3.0, so this branch does not include it.
 
 ## Lessons to reuse
 
 - **Few steps and sparse attention** give the largest gains everywhere. Both change the picture.
-- **Work in passes of a few thousand rows** so activations stay in the 32 MiB system cache (Gufo). Our widest layer drops from
-  33 to 27 at 32,400 rows, which fits that explanation. Not tested yet.
+- **Work in passes of a few thousand rows** so activations stay in the 32 MiB system cache (Gufo). Tested here with
+  comfy-kitchen's kernels: slower at every size.
 - **Fuse the steps around each layer:** normalize, scale, quantize, multiply, add the residual (Gufo, LightX2V, Unsloth).
 - **Failed for Gufo:** skipping low-weight attention tiles, sharing products with the CPU, Strassen, larger attention tiles.
 - **Winograd convolutions** halved Wan's decode for Unsloth. Our tiny decoder already takes only 2 s.
