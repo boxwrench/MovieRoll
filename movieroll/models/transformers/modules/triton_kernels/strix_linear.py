@@ -28,7 +28,7 @@ DOWN, ACROSS, BLOCK = 2, 16, 64  # Waves per group down and across, and rows and
 @cache
 def available():
     return bool(torch.version.hip) and os.getenv("MOVIEROLL_STRIX_LINEAR", "1") != "0" and (
-        torch.cuda.get_device_properties(0).gcnArchName == "gfx1151")
+        torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx1151")
 
 
 def _check(code, what):
@@ -67,7 +67,8 @@ def _kernel():
 
 def supports(rows, layer):
     outputs, inputs = layer.weight.shape
-    return available() and rows > 8 and inputs % 128 == 0 and outputs % BLOCK == 0
+    # Block offload refills the same address with plain weights before every call, so those layers use the other kernels.
+    return available() and not getattr(layer, "_weights_streamed", False) and rows > 8 and inputs % 128 == 0 and outputs % BLOCK == 0
 
 
 def _pack(layer):

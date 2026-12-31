@@ -68,6 +68,12 @@ def _offload_hook(fn):
     return fn
 
 
+def _mark_streamed(block):
+    """Tell in-place weight kernels that this block's weights are replaced around every call."""
+    for module in block.modules():
+        module._weights_streamed = True
+
+
 def offload_blocks_synchronously(model, device):
     """Keep the original host weights instead of copying each block back after every call."""
     def onload(block, inputs):
@@ -83,6 +89,7 @@ def offload_blocks_synchronously(model, device):
     model.register_forward_pre_hook(_require_inference)
     _move_non_blocks(model, device)
     for block in blocks:
+        _mark_streamed(block)
         block._host_weights = tuple(param.detach() for param in block.parameters())
         block.register_forward_pre_hook(onload)
         block.register_forward_hook(restore, always_call=True)
@@ -164,6 +171,7 @@ def offload_blocks_async(model, device, *, resident, stage):
     slots = [_BlockSlot(params, stream, stage) for _ in range(2)]
     for index in range(resident, len(blocks)):
         block = blocks[index]
+        _mark_streamed(block)
         slot = slots[index % 2]
         source = None if stage else slot.pack(block)
         block._host_weights = tuple(param.detach() for param in block.parameters())

@@ -222,6 +222,19 @@ class INT8Linear(nn.Module):
             from .strix_linear import unpack
             unpack(self)
 
+    def _apply(self, fn, *args, **kwargs):
+        # A moved or copied weight must not take the kernel's order along without its mark.
+        self._plain_weight()
+        return super()._apply(fn, *args, **kwargs)
+
+    def _save_to_state_dict(self, *args, **kwargs):
+        self._plain_weight()
+        super()._save_to_state_dict(*args, **kwargs)
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._plain_weight()
+        super()._load_from_state_dict(*args, **kwargs)
+
     def _float_linear(self, x, dtype):
         self._plain_weight()
         with torch.autocast(device_type=x.device.type, enabled=False):
