@@ -47,6 +47,16 @@ Weights are the same as for the R9700. Run `scripts/run_strix_halo.sh 'prompt'`.
 
 The picture shows the same scene and motion as the R9700's, with small background differences (SSIM 0.80). No black frames.
 
+## History rebuilds: a bug fixed on December 31
+
+MovieRoll rebuilds its history at every prompt change and after 18 cached chunks. Before this fix, a rebuild read weights that our matrix kernel had
+reordered, so the history was wrong. **If you made a Strix Halo clip with several prompts, or a single-prompt clip longer than about 12 seconds, with commit
+b332309, update and render it again.** Short single-prompt clips are not affected.
+
+Rebuilds also used PyTorch's slower attention. They now use the same kernels as the rest of the rollout. Two prompts, 129 frames, 3 steps, dense attention,
+with an attention kernel that is not in this branch: 172.8 s to 115.1 s sampling. The two videos have an SSIM of 0.99. `MOVIEROLL_FAST_REBUILD=0` brings the old path
+back. `experiments/strix-halo/weight_order_check.py` tests the fix.
+
 ## Where the time goes
 
 Profiled runs, which add a few seconds:

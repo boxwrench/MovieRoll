@@ -216,7 +216,14 @@ class INT8Linear(nn.Module):
         return (device.type == "cuda" and torch.cuda.get_device_capability(device)[0] >= 8
                 and k > 0 and n > 0 and k % 16 == n % 16 == 0 and hasattr(torch, "_int_mm"))
 
+    def _plain_weight(self):
+        """The Strix Halo kernel reorders the weight in place. Every other kernel needs the plain order back."""
+        if getattr(self, "_strix_packed", None) is not None:
+            from .strix_linear import unpack
+            unpack(self)
+
     def _float_linear(self, x, dtype):
+        self._plain_weight()
         with torch.autocast(device_type=x.device.type, enabled=False):
             weight = self.weight.float().mul_(self.weight_scale[:, None])
             bias = None if self.bias is None else self.bias.float()
@@ -224,6 +231,7 @@ class INT8Linear(nn.Module):
 
     def forward_quantized(self, q, scale, out_shape, out_dtype=torch.bfloat16, *, gated_residual=None):
         """Project flat rowwise INT8 inputs and restore the leading batch/token dimensions."""
+        self._plain_weight()
         m, k = q.shape
         n = self.out_features
         if k != self.in_features or scale.shape != (m,) or q.dtype != torch.int8:

@@ -152,6 +152,16 @@ def _attention(query, key, value, sparse_text=None, **kwargs):
     return _backends._attention(query, key, value, **kwargs)
 
 
+def _causal_attention(query, key, value, chunks):
+    """Each chunk attends to the history up to its own end."""
+    parts, start = [], 0
+    for size in chunks:
+        end = start + size
+        parts.append(_attention(query[:, start:end], key[:, :end], value[:, :end]))
+        start = end
+    return parts[0] if len(parts) == 1 else torch.cat(parts, 1)
+
+
 def supports_packed_inference(device):
     if torch.version.hip:
         from .triton_kernels.fused_int8 import supports_rdna4_int8
@@ -229,8 +239,11 @@ def _finish_stream(x, output, params, proj, norm, mlp):
     return kernels.add(update, params[5], skip)
 
 
-def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cache_only, last, sparge=None):
-    """Single-sample path. Keep pre-RoPE history and pack only valid text into attention."""
+def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cache_only, last, sparge=None,
+                         rebuild_chunks=None):
+    """Single-sample path. Keep pre-RoPE history and pack only valid text into attention.
+
+    rebuild_chunks holds the token count of each chunk in a history rebuild, where a chunk sees itself and earlier ones."""
     _, kernels = _packed_kernels()
     vec, vec_txt, valid = context
     if txt is not None and torch.version.hip and txt.size(1) > max(512, valid):
@@ -249,7 +262,8 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
         if not last or any(
             not getattr(hook, "_movieroll_offload_hook", False) for hook in block._forward_hooks.values()
         ):
-            img = _finish_stream(img, _attention(q, k, v), image, block.img_attn_proj, block.img_norm2, block.img_mlp)
+            output = _causal_attention(q, k, v, rebuild_chunks) if rebuild_chunks else _attention(q, k, v)
+            img = _finish_stream(img, output, image, block.img_attn_proj, block.img_norm2, block.img_mlp)
         return img, None, saved
 
     text = block.txt_mod.linear(vec_txt).chunk(6, dim=-1)
