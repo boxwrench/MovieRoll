@@ -49,10 +49,10 @@ def _rocm_int8_attention():
 
 @cache
 def _rocm_int8_linear():
-    """Return comfy-kitchen's INT8 linear when MOVIEROLL_ROCM_LINEAR=kitchen, or None for the Triton kernel."""
+    """Return comfy-kitchen's INT8 linear when MOVIEROLL_ROCM_LINEAR is kitchen or merged, or None for Triton's."""
     name = os.getenv("MOVIEROLL_ROCM_LINEAR", "triton")
-    if name not in ("kitchen", "triton"):
-        raise ValueError(f"MOVIEROLL_ROCM_LINEAR must be kitchen or triton, got {name!r}")
+    if name not in ("merged", "kitchen", "triton"):
+        raise ValueError(f"MOVIEROLL_ROCM_LINEAR must be merged, kitchen or triton, got {name!r}")
     if name == "triton" or not torch.version.hip:
         return None
     import comfy_kitchen
@@ -62,7 +62,23 @@ def _rocm_int8_linear():
     return comfy_kitchen.int8_linear
 
 
+@cache
+def _merged_inputs():
+    """The kernels that merge a projection's input steps with its quantization, for MOVIEROLL_ROCM_LINEAR=merged."""
+    if os.getenv("MOVIEROLL_ROCM_LINEAR") != "merged" or _rocm_int8_linear() is None:
+        return None
+    from .triton_kernels import rocm_fused
+
+    if not rocm_fused.available():
+        raise RuntimeError("The merged INT8 kernels do not fit this comfy-kitchen; use MOVIEROLL_ROCM_LINEAR=kitchen")
+    return rocm_fused
+
+
 def _kitchen_linear(layer, x, act=None):
+    merged = _merged_inputs()
+    if merged is not None and act in (None, "gelu_tanh") and x.dtype == torch.bfloat16 and merged.uses_tiles(
+            x.size(1), layer):
+        return merged.linear(layer, *merged.quantize(x, gelu=act is not None))
     with torch.autocast("cuda", enabled=False):
         return _rocm_int8_linear()(x, layer.weight, layer.weight_scale[:, None], layer.bias, torch.bfloat16,
                                    input_act=act)
@@ -159,6 +175,11 @@ def _project_linear(layer, norm, x, shift, scale):
     int8, kernels = _packed_kernels()
     if isinstance(layer, int8.INT8Linear):
         if x.size(1) >= 512 and _rocm_int8_linear() is not None:
+            merged = _merged_inputs()
+            if merged is not None and merged.uses_tiles(x.size(1), layer):
+                codes = merged.norm_affine_quantize(norm, x, shift, scale)
+                if codes is not None:
+                    return merged.linear(layer, *codes)
             return _kitchen_linear(layer, kernels.affine(norm, x, shift, scale))
         return layer.forward_quantized(*kernels.affine_quantize(norm, x, shift, scale), x.shape[:-1])
     return layer(kernels.affine(norm, x, shift, scale))

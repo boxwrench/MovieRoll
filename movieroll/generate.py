@@ -236,6 +236,9 @@ def parse_args(argv=None):
                         help="A bare transformer checkpoint (.safetensors), instead of --model; its settings are then "
                              "the built-in profile of --sampling-mode.")
     parser.add_argument('--vae-path', type=str, default='ckpts/vae')
+    parser.add_argument('--tiny-decoder', metavar='FILE', type=str, default=None,
+                        help="Decode text-to-video mp4 output with this taehv1_5_super.safetensors instead of the full "
+                             "VAE. Much faster, slightly softer. Needs --vae-parallel-mode none.")
     parser.add_argument('--text-encoder-path', type=str, default='ckpts/text_encoder/llm')
     parser.add_argument('--byt5-google-path', type=str, default=BYT5_GOOGLE)
     parser.add_argument('--byt5-ckpt-path', type=str, default=BYT5_CKPT)
@@ -345,6 +348,13 @@ def parse_args(argv=None):
         # The base pipeline rescales its output as if it were pixels, (x / 2 + 0.5).clamp(0, 1), on the
         # latent branch too, which destroys the latents; only distilled can export them.
         raise ValueError("--output-type latent is only supported with --sampling-mode distilled")
+    if args.tiny_decoder:
+        if args.output_type != "video" or args.stream_playback or args.vae_parallel_mode != "none":
+            raise ValueError("--tiny-decoder supports only mp4 output without --stream-playback or VAE parallelism")
+        if args.video_length < 5:
+            raise ValueError("--tiny-decoder needs a --video-length of at least 5")
+        if not os.path.isfile(args.tiny_decoder):
+            raise FileNotFoundError(f"--tiny-decoder file not found: {args.tiny_decoder}")
     if args.trim_tail and args.sampling_mode != "distilled":
         raise ValueError("--trim-tail is implemented for the distilled chain only")
     if args.stream_playback:

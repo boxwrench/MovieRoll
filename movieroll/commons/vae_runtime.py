@@ -13,10 +13,13 @@
 # third party's use or distribution of any of the Tencent Hunyuan works or outputs and your exercise
 # of rights and permissions under this agreement.
 # See the License for the specific language governing permissions and limitations under the License.
+#
+# Modified in December 2026 by boxwrench to add AMD ROCm support. Not an official Tencent release.
 
 """Streaming VAE inference, including PS-VAE groups and staged I2V encoding."""
 
 import time
+from contextlib import nullcontext
 
 import torch
 import torch.distributed as dist
@@ -26,6 +29,7 @@ from movieroll.commons.parallel_states import initialize_vae_parallel_group, ncc
 from movieroll.commons.vram_policy import plan_vae_decode
 from movieroll.models.autoencoders.streaming_decode import StreamingChunkDecoder
 from movieroll.models.autoencoders.streaming_vae import decode_latent_chunks_streaming, resolve_streaming_decode_chunk_size
+from movieroll.models.autoencoders.tiny_decoder import TinyDecoder
 from movieroll.models.autoencoders.vae_loader import load_vae
 from movieroll.utils.file_utils import save_sample
 from movieroll.utils.image_condition import encode_input_image
@@ -104,6 +108,11 @@ def configure_streaming_vae_chunk_size(args, vae, device, logger):
 
 def load_decode_vae(args, device, logger, *, load_device, sample_sizes, decode_only: bool = False):
     decoder_only = decode_only and torch.device(load_device).type != "cpu"
+    if args.tiny_decoder:
+        if not decoder_only:
+            raise ValueError("--tiny-decoder needs a --vram-mode that decodes after the rollout, such as 24gb")
+        logger.info(f"Approximate tiny decoder: {args.tiny_decoder}")
+        return TinyDecoder(args.tiny_decoder, load_device)
     vram = get_gpu_memory(device)
     free = torch.cuda.mem_get_info(device)[0] if args.enable_offloading else None
     vae, *_ = load_vae(args.vae_precision, args.vae_path, logger=logger,
@@ -146,9 +155,10 @@ def streaming_decode_and_save(args, vae, device, latents, save_path, logger):
         start = time.perf_counter()
         writer = None
         try:
-            with StreamingChunkDecoder(
+            decoding = nullcontext(vae) if isinstance(vae, TinyDecoder) else StreamingChunkDecoder(
                 vae, vae_dtype=vae_dtype, device=device, max_chunk_size=max_chunk_size,
-            ) as decoder:
+            )
+            with decoding as decoder:
                 for pixel_chunk in decoder.iter_decode(latents.cpu()):
                     if save_path is None:
                         continue
