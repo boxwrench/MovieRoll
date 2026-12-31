@@ -121,6 +121,15 @@ def _rocm_sparse_topk():
     return ratio
 
 
+@cache
+def _external_keep():
+    """Share of keys an external attention module computes exactly for noisy image queries. 0 or 1 is dense."""
+    keep = float(os.getenv("MOVIEROLL_ATTENTION_KEEP", "0"))
+    if not 0 <= keep <= 1:
+        raise ValueError("MOVIEROLL_ATTENTION_KEEP must be between 0 and 1")
+    return keep if keep < 1 and os.getenv("MOVIEROLL_ROCM_ATTENTION") == "external" else 0
+
+
 def _sparse_attention(query, key, value, text_valid, tau):
     """Sol-Attn over 64-token blocks. Text keys are always attended exactly."""
     import comfy_kitchen
@@ -147,8 +156,10 @@ def _attention(query, key, value, sparse_text=None, **kwargs):
             return _sparse_attention(query, key, value, sparse_text, tau)
         int8_attention = _rocm_int8_attention()
         if int8_attention is not None:
+            # Clean history and its rebuilds leave sparse_text unset and stay dense.
+            options = {"keep": _external_keep()} if sparse_text and _external_keep() else {}
             with torch.autocast("cuda", enabled=False):
-                return int8_attention(*(x.transpose(1, 2) for x in (query, key, value))).transpose(1, 2)
+                return int8_attention(*(x.transpose(1, 2) for x in (query, key, value)), **options).transpose(1, 2)
     return _backends._attention(query, key, value, **kwargs)
 
 

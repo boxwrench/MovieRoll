@@ -1,7 +1,7 @@
 # MovieRoll on Strix Halo (work in progress)
 
 Port of the [R9700 setup](AMD_R9700.md) to the built-in GPU of the Ryzen AI Max+ 395 (Radeon 8060S, gfx1151, RDNA 3.5).
-It renders 5-second clips correctly. It is not tuned for this chip yet. See the [plan](STRIX_HALO_PLAN.md).
+It renders 5- to 45-second clips. Tuning continues. See the [plan](STRIX_HALO_PLAN.md).
 
 Tested on one 128 GB machine with Linux. Timings below had the GPU power level set to `manual` and the fabric clock at its top level.
 
@@ -56,6 +56,30 @@ b332309, update and render it again.** Short single-prompt clips are not affecte
 Rebuilds also used PyTorch's slower attention. They now use the same kernels as the rest of the rollout. Two prompts, 129 frames, 3 steps, dense attention,
 with an attention kernel that is not in this branch: 172.8 s to 115.1 s sampling. The two videos have an SSIM of 0.99. `MOVIEROLL_FAST_REBUILD=0` brings the old path
 back. `experiments/strix-halo/weight_order_check.py` tests the fix.
+
+## Fewer steps, sparse attention and memory
+
+One run each, 864x480, December 31. "External" means attention kernels that are **not in this branch**, loaded with
+`MOVIEROLL_ROCM_ATTENTION=external` and `MOVIEROLL_ATTENTION_MODULE=<module>`. With this branch alone, expect longer times.
+
+| Clip | Steps | External attention | Sampling | Total |
+|---|---|---|---:|---:|
+| Duck, 129 frames | 5 | dense | 192.7 s | 207 s |
+| Duck, 129 frames | 3 | dense | 111.6 s | 125 s |
+| Duck, 129 frames | 3 | 30% exact | 86.1 s | 100 s |
+| Dog, 129 frames | 3 | dense | 112.8 s | 126 s |
+| Dog, 129 frames | 3 | 50% exact | 100.7 s | 114 s |
+| Dog, 129 frames | 3 | 30% exact | 86.2 s | 100 s |
+| Robot, 721 frames, 4 prompts | 5 | dense | 1,411.6 s | 1,439 s |
+| Robot, 721 frames, 4 prompts | 3 | dense | 782.9 s | 810 s |
+
+- **3 steps** is a recipe choice, not a faster kernel. Set `denoising_step_list` to `[1000, 600, 200]` and `window_size` to 3 in a copy of the
+  checkpoint's `config.json`. `[1000, 700, 400]` left vertical lines in grass. 5 steps still has the cleanest fine texture.
+- **`MOVIEROLL_ATTENTION_KEEP`**, for example 0.3, is passed to the external module as `keep`: the share of keys to compute exactly for noisy
+  image queries. History stays dense. Stills of the dog and duck look equally clean, but details differ (SSIM 0.76 to 0.84).
+- **`MOVIEROLL_MEMORY_SLACK_GIB`**, default 3, returns unused allocator memory while the history grows. Before it, a 30-second single-prompt clip peaked at 53.5 GiB here.
+  On the R9700 the same growth filled the card, and the driver reset. `0` turns it off.
+- The camera or subject often drifts to the right, at every step count.
 
 ## Where the time goes
 
