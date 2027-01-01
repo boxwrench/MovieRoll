@@ -1285,6 +1285,9 @@ def main(args):
     parallel_dims, use_fsdp, inference_only = _parallel_config(args, world_size)
     torch.cuda.set_device(local_rank)
     device = torch.device("cuda", local_rank)
+    wanted = os.getenv("MOVIEROLL_REQUIRE_GFX")
+    if wanted and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0] != wanted:
+        raise RuntimeError(f"ROCm selected {torch.cuda.get_device_properties(device).gcnArchName}, not {wanted}")
     policy = resolve_vram_policy(args, vram_bytes=get_gpu_memory(device), world_size=world_size, use_fsdp=use_fsdp)
     configure_consumer_allocator(policy.consumer_tier)
     args.resolved_attention_backend = set_attention_backend(args.attention_backend, args.sparge_topk, args.sparge_mode)

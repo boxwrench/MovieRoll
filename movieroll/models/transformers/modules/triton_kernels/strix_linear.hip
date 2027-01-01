@@ -1,4 +1,5 @@
 // INT8 matrix layer for RDNA 3 and 3.5: out = (codes x weight) * code_scale * weight_scale + bias, in BF16.
+// With gate and skip it writes skip + out * gate, rounded after each step like separate BF16 operations.
 //
 // One wave computes 16 ROW_BLOCKS x 16 COL_BLOCKS outputs over the whole inner dimension, held in registers. The matrix instruction
 // wants its operands in both halves of the wave, but each half may order the inner dimension its own way, so each half loads 8 of
@@ -25,13 +26,19 @@ typedef int v8i __attribute__((ext_vector_type(8)));
 #endif
 #define UNROLL _Pragma("clang loop unroll(full)")
 
+__device__ inline unsigned short to_bf16(float x) {
+  const unsigned bits = __builtin_bit_cast(unsigned, x);
+  return (bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16;
+}
+__device__ inline float from_bf16(unsigned short x) { return __builtin_bit_cast(float, (unsigned)x << 16); }
+
 __device__ inline int swapped(int x) { return __builtin_amdgcn_permlanex16(x, x, 0x76543210u, 0xfedcba98u, true, false); }
 __device__ inline v4i both_halves(v2i own) { return v4i{own.x, own.y, swapped(own.x), swapped(own.y)}; }
 
 extern "C" __global__ __launch_bounds__(DOWN * ACROSS * 32) void linear(
     const signed char* __restrict__ codes, const float* __restrict__ code_scale, const signed char* __restrict__ weight,
     const float* __restrict__ weight_scale, const float* __restrict__ bias, unsigned short* __restrict__ out,
-    int rows, int outputs, int inner) {
+    const float* __restrict__ gate, const unsigned short* __restrict__ skip, int rows, int outputs, int inner, int gate_rows) {
   const int lane = threadIdx.x & 31, l = lane & 15, hi = lane >> 4, wave = threadIdx.x >> 5;
   const int row = (blockIdx.x * DOWN + wave / ACROSS) * 16 * ROW_BLOCKS;
   const int col = (blockIdx.y * ACROSS + wave % ACROSS) * 16 * COL_BLOCKS;
@@ -61,9 +68,12 @@ extern "C" __global__ __launch_bounds__(DOWN * ACROSS * 32) void linear(
       if (m >= rows) continue;
       const float s = code_scale[m];
       unsigned short* o = out + (long)m * outputs + col + l;
+      const unsigned short* before = skip + (long)m * outputs + col + l;
+      const float* factor = gate + (long)(gate ? m / gate_rows : 0) * outputs + col + l;
       UNROLL for (int c = 0; c < COL_BLOCKS; c++) {
-        const unsigned bits = __builtin_bit_cast(unsigned, __builtin_fmaf((float)acc[r][c][i] * s, scale[c], shift[c]));
-        o[c * 16] = (bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16;
+        unsigned short y = to_bf16(__builtin_fmaf((float)acc[r][c][i] * s, scale[c], shift[c]));
+        if (gate) y = to_bf16(from_bf16(to_bf16(from_bf16(y) * factor[c * 16])) + from_bf16(before[c * 16]));
+        o[c * 16] = y;
       }
     }
 }

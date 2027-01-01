@@ -99,6 +99,15 @@ def _gate_add_(update, gate, skip):
         return update.add_(skip)
 
 
+def _gated_linear(layer, x, gate, skip, act=None):
+    """skip + layer(x) * gate."""
+    merged = _merged_inputs()
+    if (merged is not None and os.getenv("MOVIEROLL_MERGED_GATE", "1") != "0" and x.dtype == skip.dtype == torch.bfloat16
+            and x.size(0) == 1 and skip.size(1) % gate.size(1) == 0 and merged.strix_linear.supports(x.size(1), layer)):
+        return merged.strix_linear.linear(layer, *merged.quantize(x, layer, gelu=act is not None), gate=gate, skip=skip)
+    return _gate_add_(_kitchen_linear(layer, x, act), gate, skip)
+
+
 @cache
 def _rocm_sparse_tau():
     """Routing threshold of the optional sparse attention. 0 disables it. Higher is faster and less accurate."""
@@ -260,7 +269,7 @@ def _finish_stream(x, output, params, proj, norm, mlp):
     output = output.flatten(2).contiguous()
     kitchen = x.size(1) >= 512 and _rocm_int8_linear() is not None
     if isinstance(proj, int8.INT8Linear) and kitchen:
-        skip = _gate_add_(_kitchen_linear(proj, output), params[2], x)
+        skip = _gated_linear(proj, output, params[2], x)
     elif isinstance(proj, int8.INT8Linear):
         skip = proj.forward_quantized(*int8.quantize_rowwise(output.flatten(0, 1)), x.shape[:-1],
                                       gated_residual=(params[2], x))
@@ -270,7 +279,7 @@ def _finish_stream(x, output, params, proj, norm, mlp):
             and isinstance(mlp.act, nn.GELU) and mlp.act.approximate == "tanh"):
         hidden = _project_linear(mlp.fc1, norm, skip, params[3], params[4])
         if kitchen:
-            return _gate_add_(_kitchen_linear(mlp.fc2, hidden, "gelu_tanh"), params[5], skip)
+            return _gated_linear(mlp.fc2, hidden, params[5], skip, "gelu_tanh")
         return mlp.fc2.forward_quantized(*int8.gelu_quantize(hidden), skip.shape[:-1],
                                          gated_residual=(params[5], skip))
     update = mlp(kernels.affine(norm, skip, params[3], params[4]))

@@ -17,6 +17,34 @@ uv pip install --python .venv-rocm/bin/python --no-deps \
 uv 0.14.0 rejects `rocm-sdk-core` 10.2.0 (`Invalid entry point name "amdclang++"`). uv 0.12.3 installs it.
 Weights are the same as for the R9700. Run `scripts/run_strix_halo.sh 'prompt'`. It ignores other AMD GPUs.
 
+## Presets
+
+```bash
+PRESET=fast scripts/run_strix_halo.sh 'prompt'
+```
+
+| `PRESET` | Steps | Attention computed exactly | Decoder | 5-second clip, in total |
+|---|---:|---|---|---:|
+| `quality` | 5 | all | full | not timed yet |
+| `balanced` | 3 | 50% of the history and image | tiny | 112 s |
+| `fast` | 3 | 30% of the history and image | tiny | 99 s |
+
+Times are medians of three warm runs with the dog prompt, 864x480, 129 frames, before the last kernel changes. Your first run takes longer. Without `PRESET` the script works as before:
+5 steps and comfy-kitchen's sparse attention at 0.5.
+
+`balanced` and `fast` need the separate **strix-attention** kernels (AGPL-3.0), built, in a folder next to this one or in `STRIX_ATTENTION`. They are not published yet.
+`quality` uses them too when it finds them, and otherwise runs slower.
+
+To render several prompts without loading the models again each time, pass a CSV with the columns `index`, `seed` and `prompt` in place of the prompt. Three clips took 271 s, against about 288 s one by one,
+and were identical to separate renders. Videos are written at the end, after all the rendering.
+
+Known problems:
+
+- The subject or camera often drifts to the right, and the subject can leave the frame.
+- `balanced` and `fast` change details, and sometimes what happens in a scene. Objects can appear twice or go missing.
+- Three steps leave more of a fine line pattern in grass than five.
+- Tested on one 128 GB machine. Image-to-video has not been tested on this chip.
+
 ## Results so far
 
 `experiments/r9700/parity.py` passes: INT8 linear error 1.7e-3, RGB convolution 1.2e-3, INT8 attention 1.5e-2 on random data.
@@ -79,7 +107,7 @@ One run each, 864x480, December 31. "External" means attention kernels that are 
 - **3 steps** is a recipe choice, not a faster kernel. Set `denoising_step_list` to `[1000, 600, 200]` and `window_size` to 3 in a copy of the
   checkpoint's `config.json`. `[1000, 700, 400]` left vertical lines in grass. 5 steps still has the cleanest fine texture.
 - **`MOVIEROLL_ATTENTION_KEEP`**, for example 0.3, is passed to the external module as `keep`: the share of keys to compute exactly for noisy
-  image queries. `auto` uses a share per layer, which was no faster than 0.3 beyond noise. History stays dense. Stills of the dog and duck look equally clean, but details differ (SSIM 0.76 to 0.84).
+  image queries. Text keys are always exact. `auto` uses a share per layer, which was no faster than 0.3 beyond noise. History stays dense. Stills of the dog and duck look equally clean, but details differ (SSIM 0.76 to 0.84).
 - **`MOVIEROLL_HISTORY_KEEP`**, off by default, does the same for clean chunks entering the history. It saves about 5 s on a short clip. In our one long test a second robot
   appeared and a flower was missing, so we leave it off. One seed does not show whether this setting caused it.
 - **`MOVIEROLL_MEMORY_SLACK_GIB`**, default 3, returns unused allocator memory while the history grows. Before it, a 30-second single-prompt clip peaked at 53.5 GiB here.

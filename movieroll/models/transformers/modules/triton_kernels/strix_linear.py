@@ -91,16 +91,23 @@ def unpack(layer):
         layer._strix_packed = None
 
 
-def linear(layer, codes, scales):
-    """codes are in the same order as the weight, padded to whole groups of rows."""
+def linear(layer, codes, scales, gate=None, skip=None):
+    """codes are in the same order as the weight, padded to whole groups of rows.
+
+    With gate (1, frames, outputs) and skip (1, rows, outputs), return skip + output * gate."""
     _pack(layer)
     outputs, inputs = layer.weight.shape
     rows = scales.numel()
     out = torch.empty((1, rows, outputs), dtype=torch.bfloat16, device=codes.device)
     weight_scale = layer.weight_scale.float().contiguous()
     bias = None if layer.bias is None else layer.bias.float().contiguous()
-    values = [ctypes.c_void_p(None if t is None else t.data_ptr()) for t in (codes, scales, layer.weight, weight_scale, bias, out)]
-    values += [ctypes.c_int(n) for n in (rows, outputs, inputs)]
+    gate_rows = 1
+    if gate is not None:
+        gate_rows = rows // gate.size(1)
+        gate, skip = gate.float().contiguous(), skip.contiguous()
+    values = [ctypes.c_void_p(None if t is None else t.data_ptr())
+              for t in (codes, scales, layer.weight, weight_scale, bias, out, gate, skip)]
+    values += [ctypes.c_int(n) for n in (rows, outputs, inputs, gate_rows)]
     arguments = (ctypes.c_void_p * len(values))(*(ctypes.addressof(v) for v in values))
     stream = ctypes.c_void_p(torch.cuda.current_stream(codes.device).cuda_stream)
     # Temporary scale and bias copies return to PyTorch's allocator, which keeps launch order on this stream.
