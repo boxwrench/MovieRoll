@@ -42,6 +42,8 @@ def _rocm_int8_attention():
         return None
     if name == "external":
         # A separately installed module with attention(query, key, value) on (batch, heads, tokens, width) tensors.
+        # It may also take keep, the share of keys to compute exactly, exact_tail, the text keys at the end that must
+        # stay exact, and phase, a label for its log.
         import importlib
         return importlib.import_module(os.environ["MOVIEROLL_ATTENTION_MODULE"]).attention
     import comfy_kitchen
@@ -163,7 +165,13 @@ def _sparse_attention(query, key, value, text_valid, tau):
                                       sink_blocks=sink, q_offset=keys - tokens)
 
 
-def _attention(query, key, value, sparse_text=None, keep=0, **kwargs):
+@cache
+def _external_takes(name):
+    import inspect
+    return os.getenv("MOVIEROLL_ROCM_ATTENTION") == "external" and name in inspect.signature(_rocm_int8_attention()).parameters
+
+
+def _attention(query, key, value, sparse_text=None, keep=0, phase="text", **kwargs):
     """Use INT8 attention for long image queries on ROCm. Short text queries stay dense."""
     if query.size(1) >= 512 and _backends._attention_backend == "sdpa":
         tau = _rocm_sparse_tau()
@@ -172,7 +180,9 @@ def _attention(query, key, value, sparse_text=None, keep=0, **kwargs):
             return _sparse_attention(query, key, value, sparse_text, tau)
         int8_attention = _rocm_int8_attention()
         if int8_attention is not None:
-            options = {"keep": keep} if keep else {}
+            options = {"phase": phase} if _external_takes("phase") else {}
+            if keep:
+                options |= {"keep": keep, "exact_tail": sparse_text or 0}
             with torch.autocast("cuda", enabled=False):
                 return int8_attention(*(x.transpose(1, 2) for x in (query, key, value)), **options).transpose(1, 2)
     return _backends._attention(query, key, value, **kwargs)
@@ -183,7 +193,7 @@ def _causal_attention(query, key, value, chunks):
     parts, start = [], 0
     for size in chunks:
         end = start + size
-        parts.append(_attention(query[:, start:end], key[:, :end], value[:, :end]))
+        parts.append(_attention(query[:, start:end], key[:, :end], value[:, :end], phase="rebuild"))
         start = end
     return parts[0] if len(parts) == 1 else torch.cat(parts, 1)
 
@@ -280,7 +290,8 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
         txt = txt[:, :max(512, valid)].contiguous()
     image = block.img_mod.linear(vec).chunk(6, dim=-1)
     pixels = _project_linear(block.img_attn_qkv, block.img_norm1, img, *image[:2])
-    merge_text = not _quantized_attention()
+    # Sparse attention is for image queries only, so text then gets its own dense call.
+    merge_text = not _quantized_attention() and (cache_only or not _keep(layer))
     q, k, v, saved = kernels.qkpack(
         pixels, block.img_attn_q_norm, block.img_attn_k_norm, freqs_q, freqs_k, cache, cache_only, valid,
         merge_extra=merge_text, hnd=sparge is not None and _uses_hnd_layout(),
@@ -292,7 +303,7 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
             not getattr(hook, "_movieroll_offload_hook", False) for hook in block._forward_hooks.values()
         ):
             output = _causal_attention(q, k, v, rebuild_chunks) if rebuild_chunks else (
-                _attention(q, k, v, keep=_keep(layer, history=True)))
+                _attention(q, k, v, keep=_keep(layer, history=True), phase="history"))
             img = _finish_stream(img, output, image, block.img_attn_proj, block.img_norm2, block.img_mlp)
         return img, None, saved
 
@@ -305,12 +316,12 @@ def forward_packed_block(block, img, txt, context, freqs_q, freqs_k, cache, cach
     past = k.size(1) - img.size(1) - valid
     # Text sees only the current window, and always runs dense under quantized backends.
     if past or not merge_text:
-        output = _attention(q[:, :img.size(1)], k, v, sparse_text=valid, keep=_keep(layer), text_valid=valid,
-                            sparge=sparge)
+        output = _attention(q[:, :img.size(1)], k, v, sparse_text=valid, keep=_keep(layer), phase="denoise",
+                            text_valid=valid, sparge=sparge)
         txt_out = _attention(tq, k[:, past:], v[:, past:], text_query=True)
     else:
         q[:, img.size(1):].copy_(tq)
-        output = _attention(q, k, v, sparse_text=valid, keep=_keep(layer))
+        output = _attention(q, k, v, sparse_text=valid, phase="denoise")
         txt_out = output[:, img.size(1):]
     txt_out = nn.functional.pad(txt_out, (0, 0, 0, 0, 0, txt.size(1) - valid))
     del q, k, v
