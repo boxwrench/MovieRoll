@@ -25,11 +25,12 @@ PRESET=fast scripts/run_strix_halo.sh 'prompt'
 
 | `PRESET` | Steps | Attention computed exactly | Decoder | 5-second clip, in total |
 |---|---:|---|---|---:|
-| `quality` | 5 | all | full | not timed yet |
-| `balanced` | 3 | 50% of the history and image | tiny | 112 s |
-| `fast` | 3 | 30% of the history and image | tiny | 99 s |
+| `quality` | 5 | all | full | 309 s |
+| `balanced` | 3 | 50% of the history and image | tiny | 107 s |
+| `fast` | 3 | 30% of the history and image | tiny | 92 s |
 
-Times are medians of three warm runs with the dog prompt, 864x480, 129 frames, before the last kernel changes. Your first run takes longer. Without `PRESET` the script works as before:
+Dog prompt, 864x480, 129 frames, on a fresh install, kernels already compiled. `fast` is the median of three runs, `balanced` of two, `quality` one run. The full decoder takes about 100 s of `quality`;
+`TINY=1 PRESET=quality` avoids that with a slightly softer picture. Without `PRESET` the script works as before:
 5 steps and comfy-kitchen's sparse attention at 0.5.
 
 `balanced` and `fast` need the separate **strix-attention** kernels (AGPL-3.0), built, in a folder next to this one or in `STRIX_ATTENTION`. They are not published yet.
